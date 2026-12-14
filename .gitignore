@@ -1,0 +1,8 @@
+node_modules/
+_tmp/
+*.tmp
+*.log
+*.bak-*
+*.recovered
+*.corrupt
+.DS_Store

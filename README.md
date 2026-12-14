@@ -1,0 +1,177 @@
+# 宝 · 项目注意力助理
+
+> 类似 TRAE 宝 的角色，但装在 DSH 里：把「多个项目 + 一堆任务」收敛成**一次只做一个决定**。
+
+## 它解决什么
+
+人同时管几个项目时，真正稀缺的不是执行力，是注意力。宝 不重复造任务管理器，而是在本机已有的任务看板（`dsh-taskboard`）、需求翻译流程（`dsh-taskboard-orchestrator`）之上补五件事：
+
+1. **统一入口**：侧边栏「宝」，一个面板看全部项目；角标 = 等你拍板 + 该做。
+2. **注意力分诊**：该拍板的急事 → 该做清单（所有 todo，按到期/优先级/最近活动排）→ 卡住 → 在推进；只给 3 条焦点。
+3. **就地处理**：卡片上直接「开始 / 搁置 / 备注」，不用跳回看板。
+4. **一句话交办 + 同步深化**：面板或会话里一句话落成任务卡，保留原话、自动选项目、同名去重；建卡后 **立刻本地深化**成六段稿（目标/现状/改动范围/涉及文件/验收/验证/风险）写回评论，A 类不用等、不轮询；C 类高风险仍交给看板需求翻译 gate 复核。
+5. **自审查 + IM 摘要**：`bao_selfcheck` 检查数据新鲜度、计数一致性、blocked 是否有解释、IM 是否配置；新出现的待拍板/卡住项可推飞书或企业微信。
+
+## v0.3 增量（2026-12-14）：同步深化
+
+- `bao_intake` / `POST /api/dsh-bao/intake` 建卡后立即：`scanWorkspace(项目工作区)` → `deepenRequest(...)` → `addComment` 写 `<!-- dsh-bao:brief:v1 -->` 六段稿；返回体带 `brief`（lane/goal/files/questions/briefText）。
+- 确定性、纯本地、不调模型：识别技术栈与测试命令（Node/Python/Go/Rust），按中文同义词匹配候选文件（报价→quote、图纸→drawing…），页面类请求优先 web/*.html。
+- A 类 = 本地即时深化；C 类（迁移/生产/权限/数据/支付等词）照样出稿，但标注走人审，并由看板需求翻译官复核。
+- 面板不再轮询：交办后直接内联展示「已本地深化 / 已抄送翻译官 + 目标 + 待确认」。
+
+## v0.4 增量（2026-12-14）：企微长连接指令
+
+- 新增 `lib/wecom.mjs`：出站 WebSocket 连 `wss://openws.work.weixin.qq.com`，订阅/心跳/指数退避重连；入站 `aibot_msg_callback` → `aibot_respond_msg` 被动回复，失败退化为 `aibot_send_msg`。
+- 新增 `lib/command.mjs`：`看板 / 开始 <卡号> / 状态 <卡号> / 交办 项目：一句话 [验收：…] / 帮助`；`开始` 直接把卡推进 `in_progress`，交给看板 orchestrator 派 worker。
+- 白名单 `wecomAllowUsers`（逗号分隔 userid），空=不限制；`bao_selfcheck` 增 `wecom` 项（未配置只 warn，不判失败）。
+- 与通知的关系：**群机器人 webhook 负责「结果主动来找你」；智能机器人长连接负责「你在企微里下指令」**。两者互补，不互相替代。
+
+## v2 增量（2026-12-14）
+
+- `该做` 清单：普通 todo 不再被漏报；`counts.todos`、`triage.todos` 与面板一致。
+- 活动判龄：blocked 风险改用「最近活动时间」（任务 updatedAt / createdAt / 最近评论取最大），P-5 那种「活干完了但卡没更新」不再报假风险。
+- 就地操作：`POST /api/dsh-bao/action` 支持 `status`（backlog/todo/in_progress/blocked/in_review/done）与 `comment`；面板按钮即时写回并刷新。
+- ~~交办翻译可见：面板轮询译稿~~（v0.3 起由同步深化取代，`bao_task` 仍可查 C 类 gate 的译稿）。
+- `bao_selfcheck` 工具 + 面板「自检」按钮；`POST /api/dsh-bao/notify-test` 发测试通知。
+- 面板 30 秒轮询，页面隐藏时暂停，回到前台立即刷新。
+
+## 后端矩阵（v0.5）
+
+宝不把看板当硬依赖：三种后端，一个开关。
+
+| backend | 依赖 | 什么时候用 |
+|---|---|---|
+| `auto`（默认） | 无；启动时探测看板 HTTP | 通用。有看板连看板，没有就用本地清单 |
+| `local` | 无 | 沙盒、别人机器、离线；数据在 `~/.dsh/storages/dsh-bao/tasks.json` |
+| `taskboard` | `dsh-taskboard` 在 47825 运行 | 你本机这种「看板是唯一事实源」的场景 |
+
+> 开关只选后端，不会自动装依赖。缺看板时面板给一句可复制的安装提示，安装仍走官方 `plugin_manager`——插件运行时装包既不安全也不可靠。
+
+## 给别人的 30 秒上手
+
+1. `plugin_manager install_bundle → <本目录或发布包>`；
+2. `plugin_manager set_plugin target=include:bao enabled=true`；
+3. 侧边栏点「宝」。**没有看板也能用**：`auto` 探测不到 47825 时会落到本地清单，同样能分诊、交办、就地改状态；
+4. 想接看板：装 `dsh-taskboard` 后保持 `backend: auto` 即可，无需改代码。
+
+## 安装
+
+本目录已是一个 DSH bundle。安装（本机 link 方式）：
+
+```
+plugin_manager install_bundle → E:\zaowu\DSH_bao
+plugin_manager set_plugin target=include:bao enabled=true
+```
+
+安装后无需重启：插件文件变更会随 profile 重组热加载；页面上的面板走 Client HMR（未开 `dev:web` 时刷新页面即可）。
+
+## 配置（`cordis.patch.yml` 的 row config）
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `backend` | `auto` | `auto` 探测看板、不可达则落本地；`local` 只用本地清单；`taskboard` 强制看板 |
+| `apiBase` | `http://127.0.0.1:47825` | 任务看板 HTTP API |
+| `pollMinutes` | `5` | 宿主后台刷新分诊快照的间隔（分钟）；面板自己每 30 秒拉一次 |
+| `staleHours` | `24` | blocked 超过多久算「卡住」 |
+| `wipLimit` | `2` | 每项目同时在推进的上限，超出记风险 |
+| `focusLimit` | `3` | 焦点区最多展示几条 |
+| `imWebhook` | `空` | 飞书/企业微信机器人 webhook；支持 `feishu` 文本消息与企微 `msgtype=text` |
+| `wecomBotId` | `空` | 企微智能机器人「长连接」BotID |
+| `wecomBotSecret` | `空` | 企微智能机器人「长连接」Secret（与 URL 回调的 Token/AESKey 不是同一套） |
+| `wecomAllowUsers` | `空` | 允许下指令的企微 userid，逗号分隔；空=不限制 |
+| `wecomUrl` | `空` | 覆盖长连接地址，默认官方地址，一般不用填 |
+
+## 企业微信指令（v0.4）
+
+1. 企微后台 → 工作台 → 智能机器人 → 选中机器人 → API 模式 → 连接方式选「长连接」→ 复制 **BotID + Secret**。
+2. 填进 profile 的 `bao.config.wecomBotId / wecomBotSecret`，重载插件；`bao_selfcheck` 的 `wecom` 从 warn 变 pass。
+3. 在企微里先给机器人发一句话（例如「看板」）——第一条必须由你发起；之后它才能主动发消息。
+
+指令：`看板`、`开始 <卡号>`、`状态 <卡号>`、`交办 <项目>：<一句话> 验收：<标准>`、`帮助`。
+
+## 给 agent 的工具
+
+- **`bao_triage`**：返回全局（或单项目）分诊：`counts / focus / todos / attention / byProject / risks`。用户问「先做哪个 / 有什么等我 / 有没有卡住」时用。
+- **`bao_intake`**：把一句话交办变成任务卡。参数 `request`（必填，用户原话）、`project`、`title`、`acceptance`；同项目同名未完成卡不会重复创建。
+- **`bao_selfcheck`**：自审查。返回 `ok / version / checks[] / counts`，其中 `im` 为 warn 不算失败。
+
+系统提示段（order 207）约定：交办先确认项目与验收再建卡；汇报用「卡号 + 一句话标题 + 卡了多久」；一次只抛一个待决定问题；被问「宝还准不准」时先跑 `bao_selfcheck`。
+
+## HTTP 接口（仅 loopback）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/dsh-bao/triage?project=<名称或 id>` | 分诊结果 |
+| POST | `/api/dsh-bao/intake` | `{request, project?, title?, acceptance?}` 建卡 |
+| GET | `/api/dsh-bao/task?id=<卡 id 或卡号>` | 单卡 + 最近一条需求翻译稿 |
+| POST | `/api/dsh-bao/action` | `{id, action:'status', status}` 或 `{id, action:'comment', text}` |
+| GET | `/api/dsh-bao/selfcheck` | 自审查结果 |
+| GET | `/api/dsh-bao/health` | 插件与看板连通状态 |
+| POST | `/api/dsh-bao/notify-test` | 发一条测试 IM 通知 |
+
+非 loopback 请求一律 403。写操作只有：建卡、改状态、加评论、发通知。
+
+## 数据与降级
+
+- 分诊快照落盘：`~/.dsh/storages/dsh-bao/triage.json`；IM 去重键：`~/.dsh/storages/dsh-bao/notified.json`。
+- 看板不可用：工具与面板返回错误并保留上次快照；不会阻塞会话。
+- `dispatchEnabled=false`（默认）时，交办只建卡不自动执行；执行与否以看板为准。
+
+## 边界（诚实版）
+
+- 不做第二套任务库、翻译器或派单器；状态推进仍由看板/orchestrator 负责。
+- **深化是「本地规则稿」，不是 agent 级调研**：六段稿即时、可验收，但候选文件靠同义词启发式，不会读代码；真正的仓库调研仍由 C 类 gate 的会话完成。要更强稿，把 `deepenRequest` 的输入接本地模型即可，接口已分离。
+- **自动选项目按宿主进程 cwd 匹配**：DSH 宿主 cwd 不是会话工作区时（例如桌面版），`auto` 会回退到「全局」；面板下拉可显式选项目，agent 工具可显式传 `project`。
+- 面板依赖 DSH 侧边栏/中间列 DOM；结构大改时入口可能暂时消失，自愈观察器会重挂，但工具与路由不受影响。
+- 不做移动端；IM 只做单向摘要推送（新待拍板/新卡住），不做双向对话。
+- **企微长连接只能被动回复**：用户不发消息，机器人不能主动开口（官方限制）；主动通知走群机器人 webhook，不要混用。
+- 企微同一机器人只允许一条长连接，新连接会踢掉旧的；切到长连接后，原来的 URL 回调 Token/AESKey 作废。
+- `开始` 只是把卡推进 `in_progress`，真正执行依赖看板 `dispatchEnabled=true`；worker 失败仍由看板/AI 兜底。
+
+## 出厂检验（每次改完必须跑）
+
+```
+node verify.mjs      # 7 项：编码 / 单测 / 版本 / engines / 语义乱码 / 孤儿文件 / 入口
+```
+
+`PASS` 才算完成，`exit 1` 表示有硬失败；裸 `node check-encoding.mjs` 只查编码（BOM/FFFD/PUA/CRLF）。
+
+## 脚手架（新插件从这里起步）
+
+```
+node scripts/new-plugin.mjs ../my-plugin --name my-plugin --title "我的插件" --description "一句话"
+cd ../my-plugin && node verify.mjs
+```
+
+模板已带：`ctx.effect` + 清理、loopback 校验、失败降级、VERSION 常量、mock ctx 冒烟、locale/icon、编码守卫——照着填业务，不要再手写胶水。
+
+## 开发
+
+```
+node --test test/board.test.mjs test/triage.test.mjs
+```
+
+分诊逻辑在 `lib/triage.mjs`（纯函数，可注入 now/activity），HTTP 在 `lib/board.mjs`，宿主装配在 `lib/index.mjs`，面板在 `lib/client.js`。
+
+测试覆盖：等待/该做/阻塞/开工分诊与排序、活动判龄、WIP 超限与项目空转、`resolveProject`（显式/模糊/工作区回退）、标题推导、建卡描述模板、同名去重、`deepen` 关键词/候选文件/风险词/六段稿/验收降级，以及 `board.mjs` 读写路径与超时（共 21 例）。
+
+## 实测记录（2026-12-14）
+
+- `bao_triage`：新会话可调用；真实看板返回「等你拍板 0 件 · 该做 3 件 · 在推进 0 件 · 风险 0 条」。
+- `bao_selfcheck`：新会话返回 `通过（0.2.0）`，board/freshness/counts/todos/blocked/focus 六项 pass，im 为 warn（未配置 webhook）。
+- 面板：角标 3；交办表单在顶部；三张 todo 各带 开始/搁置/备注；点「开始」该卡进入「在推进（1）」并自动刷新。
+- 同步深化：`bao_intake` 建卡后 0.03 秒写入六段稿（查询系统实跑：报价页请求 → `web/equip_quote.html` 等 3 个候选；图纸请求 → `api/routers/drawings.py`、`web/drawings.html`）；C 类（如「清理图纸日志」）自动标人审。
+- 交办：面板建卡 `LOCAL-21`（自测样例），保留原话+验收，需求翻译官接单（lane:A）；2 分钟内无译稿，显示「需求翻译中…」。测试卡已取消归档。
+- 路由：`/api/dsh-bao/*` 需要页面同源 cookie，命令行直连 55301 会 401，属正常鉴权；非 loopback 一律 403。
+
+## 编码守卫（2026-12-14）
+
+本仓库发生过一次 UTF-8 源码被 GBK 往返写坏的事故（PowerShell 5.1 默认编码），当时测试仍全绿、文件已不可用。现在：
+
+- `node scripts/check-encoding.mjs` 检查 BOM / U+FFFD / 私用区字符 / CRLF；
+- `node --test` 里的 `test/encoding.test.mjs` 会对全仓库跑同一守卫，坏文件直接变红；
+- 规则：**不要用 PowerShell 读写含中文的源码**，统一用编辑器 / write 工具，或 python `encoding="utf-8"`。
+
+## 凭据
+
+企微 BotID/Secret 与群机器人 webhook 不再写进 profile 配置，默认读 `~/.dsh/storages/dsh-bao/secrets.json`（ACL 仅当前用户）；配置文件只留非敏感项。

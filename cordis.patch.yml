@@ -1,0 +1,9 @@
+- insert:
+    - id: bao
+      name: '@local/dsh-bao'
+      config:
+        apiBase: http://127.0.0.1:47825
+        pollMinutes: 5
+        staleHours: 24
+        wipLimit: 2
+        focusLimit: 3

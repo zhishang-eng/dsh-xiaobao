@@ -1,0 +1,51 @@
+{
+  "name": "@local/dsh-bao",
+  "version": "0.5.1",
+  "type": "module",
+  "description": "宝：把多个项目收敛成一次只做一个决定的注意力助理（分诊面板 + 该做清单 + 就地操作 + 交办即深化 + 自审查 + IM 通知 + 企微指令）。",
+  "license": "MIT",
+  "author": {
+    "name": "wm"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "attention",
+    "triage",
+    "taskboard",
+    "assistant",
+    "trae-bao",
+    "wecom"
+  ],
+  "engines": {
+    "dsh": ">=0.1.1-rc.2"
+  },
+  "exports": {
+    ".": "./lib/index.mjs",
+    "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "lib",
+    "locale",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "node scripts/check-encoding.mjs",
+    "verify": "node verify.mjs"
+  }
+}
