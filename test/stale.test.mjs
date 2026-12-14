@@ -1,10 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 // 回归守卫：看板中途挂掉时，绝不允许把「有数据的时刻」静默换成一个空的本地清单。
 // 这里用真实 HTTP 桩模拟看板，跑真实的 apply() + 路由处理器。
 process.env.DSH_BAO_NO_SECRETS = '1'
+// 关键隔离：STORAGE_DIR 由 DSH_HOME 决定，必须在 import 之前指到临时目录，
+// 否则测试会拿假数据覆盖真实的 ~/.dsh/storages/dsh-bao/triage.json。
+const SANDBOX = mkdtempSync(join(tmpdir(), 'dsh-bao-test-'))
+process.env.DSH_HOME = SANDBOX
 
 const { apply } = await import('../lib/index.mjs')
 
@@ -116,5 +123,6 @@ test('看板中途挂掉：保留旧快照 + 标 stale，且不把数据时刻�
   } finally {
     await new Promise((resolve) => server.close(resolve))
     for (const dispose of mock.disposers) dispose()
+    rmSync(SANDBOX, { recursive: true, force: true })
   }
 })
