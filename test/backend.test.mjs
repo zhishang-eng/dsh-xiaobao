@@ -32,3 +32,48 @@ test('未知 backend 值按 auto 处理', async () => {
   const backend = await resolveBackend({ backend: 'nope', apiBase: 'http://127.0.0.1:1' })
   assert.equal(backend.kind, 'local')
 })
+
+test('探测失败会重试一次；连续失败走短缓存', async () => {
+  const { createServer } = await import('node:http')
+  let hits = 0
+  const server = createServer((req, res) => {
+    hits += 1
+    res.statusCode = 503
+    res.end('{}')
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+  try {
+    const mod = await import('../lib/backend.mjs')
+    mod.clearProbeCache()
+    const first = await mod.probeTaskboard('http://127.0.0.1:' + port, 800)
+    assert.equal(first, false)
+    assert.equal(hits, 2, '失败应先重试一次')
+    mod.clearProbeCache()
+    const again = await mod.probeTaskboard('http://127.0.0.1:' + port, 800)
+    assert.equal(again, false)
+    assert.equal(hits, 4, '清缓存后再探测，仍应重试一次')
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('上次成功连的是看板：探测失败仍保持看板身份（不静默降级）', async () => {
+  const mod = await import('../lib/backend.mjs')
+  mod.clearProbeCache()
+  const backend = await mod.resolveBackend(
+    { backend: 'auto', apiBase: 'http://127.0.0.1:1' },
+    { previousKind: 'taskboard' },
+  )
+  assert.equal(backend.kind, 'taskboard')
+})
+
+test('从未连上看板时 auto 才降级到本地', async () => {
+  const mod = await import('../lib/backend.mjs')
+  mod.clearProbeCache()
+  const backend = await mod.resolveBackend(
+    { backend: 'auto', apiBase: 'http://127.0.0.1:1' },
+    { previousKind: 'local' },
+  )
+  assert.equal(backend.kind, 'local')
+})
