@@ -1,6 +1,6 @@
 - insert:
     - id: bao
-      name: '@local/dsh-bao'
+      name: 'dsh-xiaobao'
       config:
         apiBase: http://127.0.0.1:47825
         pollMinutes: 5

@@ -5,4 +5,4 @@ _tmp/
 *.bak-*
 *.recovered
 *.corrupt
-.DS_Store
+.DS_Store*.tgz
