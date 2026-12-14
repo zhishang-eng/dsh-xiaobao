@@ -14,14 +14,36 @@
  * 用法：node scripts/check-encoding.mjs [目录]   # 默认当前目录
  */
 
+import { execFile } from 'node:child_process'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
+const run = promisify(execFile)
 const TEXT_EXT = new Set(['.js', '.mjs', '.cjs', '.json', '.md', '.yml', '.yaml', '.svg', '.css', '.html', '.txt'])
+const TEXT_NAME = new Set(['.gitignore', '.gitattributes', '.npmignore', '.editorconfig', '.npmrc', 'LICENSE', 'Dockerfile', 'Makefile'])
+const BINARY_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.woff', '.woff2', '.ttf', '.otf', '.zip', '.gz', '.tgz', '.tar', '.pdf', '.pyc', '.exe', '.dll', '.so', '.dylib', '.mp4', '.mp3'])
 const SKIP_DIRS = new Set(['node_modules', '.git', '_tmp', '.ptc-repl', 'storages'])
 const SKIP_NAME = /\.(bak|corrupt|log)(\.|$)|\.bak-/
 const PUA = /[\uE000-\uF8FF]/
+
+function isTextFile(name) {
+  if (TEXT_NAME.has(name)) return true
+  const ext = path.extname(name).toLowerCase()
+  if (BINARY_EXT.has(ext)) return false
+  return TEXT_EXT.has(ext)
+}
+
+/** 优先用 git 清单（含未跟踪、不含忽略项），保证 .gitignore/.gitattributes 这类无扩展名文件也在守卫内。 */
+async function collectViaGit(root) {
+  try {
+    const { stdout } = await run('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root, maxBuffer: 8 * 1024 * 1024 })
+    return stdout.split('\0').filter(Boolean).map((file) => path.resolve(root, file)).filter((file) => isTextFile(path.basename(file)))
+  } catch {
+    return null
+  }
+}
 
 async function collect(dir, out) {
   let entries
@@ -38,15 +60,15 @@ async function collect(dir, out) {
       continue
     }
     if (SKIP_NAME.test(entry.name)) continue
-    if (!TEXT_EXT.has(path.extname(entry.name).toLowerCase())) continue
+    if (!isTextFile(entry.name)) continue
     out.push(full)
   }
 }
 
 /** 返回问题列表 [{ file, line, kind, detail }]。 */
 export async function runCheck(root) {
-  const files = []
-  await collect(root, files)
+  const files = await collectViaGit(root) ?? []
+  if (files.length === 0) await collect(root, files)
   const problems = []
   for (const file of files) {
     let buffer

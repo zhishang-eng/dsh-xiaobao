@@ -1,8 +1,11 @@
 node_modules/
 _tmp/
-*.tmp
+__pycache__/
+*.pyc
+*.tgz
 *.log
+*.bak
 *.bak-*
 *.recovered
 *.corrupt
-.DS_Store*.tgz
+.DS_Store

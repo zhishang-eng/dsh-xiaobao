@@ -1,8 +1,3 @@
-﻿# 所有文本按 LF 检出/提交，避免编码守卫被 git 的 CRLF 转换误伤
 * text=auto eol=lf
-*.mjs text eol=lf
-*.js text eol=lf
-*.json text eol=lf
-*.md text eol=lf
-*.yml text eol=lf
-*.svg text eol=lf
+*.png binary
+*.tgz binary
