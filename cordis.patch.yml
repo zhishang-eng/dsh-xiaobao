@@ -7,6 +7,7 @@
         staleHours: 24
         wipLimit: 2
         focusLimit: 3
+        deepenMode: auto
 
 # 「小宝」专用 Agent preset：新会话可选「小宝」模式，
 # 工具面只有分诊/交办/深化 + 只读文件，不加载编码类工具。

@@ -11,7 +11,7 @@
 1. **统一入口**：侧边栏「小宝」，一个面板看全部项目；角标 = 等你拍板 + 该做。
 2. **注意力分诊**：该拍板的急事 → 该做清单（所有 todo，按到期/优先级/最近活动排）→ 卡住 → 在推进；只给 3 条焦点。
 3. **就地处理**：卡片上直接「开始 / 搁置 / 备注」，不用跳回看板。
-4. **一句话交办 + 同步深化**：面板或会话里一句话落成任务卡，保留原话、自动选项目、同名去重；建卡后 **立刻本地深化**成六段稿（目标/现状/改动范围/涉及文件/验收/验证/风险）写回评论，A 类不用等、不轮询；C 类高风险仍交给看板需求翻译 gate 复核。
+4. **一句话交办 + 同步深化**：面板或会话里一句话落成任务卡，保留原话、自动选项目、同名去重；建卡后 **立刻深化**成六段稿（目标/现状/改动范围/涉及文件/验收/验证/风险）写回评论——`deepenMode=auto`（默认）让模型读少量候选文件补全，超时/报错/不合规自动回落本地规则稿；C 类高风险仍交给看板需求翻译 gate 复核。
 5. **自审查 + IM 摘要**：`bao_selfcheck` 检查数据新鲜度、计数一致性、blocked 是否有解释、IM 是否配置；新出现的待拍板/卡住项可推飞书或企业微信。
 
 ## v0.3 增量（2026-12-14）：同步深化
@@ -125,6 +125,14 @@ plugin_manager set_plugin target=include:bao enabled=true
 - **运行记录持久化**：每次状态跳变把运行快照原子写入 `~/.dsh/storages/dsh-bao/subtasks.json`（保留最近 50 条）。插件重载或 DSH 重启后，上次没结束的运行显示为 `interrupted`（带原因），可查看上次输出并「重跑」；重跑提示会带入上次输出、证据、纠正与审核意见。
 - **新路由** `GET/POST /api/dsh-bao/subtask`：仅 loopback；GET 查状态 / 列表，POST 只开放白名单动作 `start / status / output / correct / pause / rerun / review`（不开放自定义 `cwd`，明确拒绝 `accept`）。
 
+## v0.10 增量（2026-12-15）：深化接模型（规则稿兜底）
+
+- **模型深化**（`lib/deepen-ai.mjs`）：建卡后先用本地规则生成六段稿，再在 `deepenMode=auto`（默认）下调用宿主 `llm` 服务，让所选模型读一小段仓库上下文（最多 3 个候选文件 / 每个 6000 字 / 合计 15000 字，跳过二进制、超大文件与工作区外路径）补全目标、改动范围、验收、验证命令与风险边界；最终评论仍带 `<!-- dsh-bao:brief:v1 -->` 标记与六段结构。
+- **模型选择**：显式 `deepenProvider` + `deepenModel` 优先；否则跟随宿主默认模型（`agentDefaultModel.currentSelection()`）。模型标签写进评论（`由模型深化（provider/model）`）与 `bao_intake` 返回的 `brief.model`。
+- **护栏**：45 秒超时（`deepenTimeoutSeconds`，范围 5–300）、未配置模型、宿主无 `llm` 服务、模型报错、输出非 JSON 或缺少 `goal` —— 任一情况都回落规则稿并在评论/返回值里说明原因（`source:'rules'`、`fallbackReason`）；C 类高风险分级与「维护窗口」类问题始终沿用规则稿，模型不能把风险降级；模型给出的 `files` 只能落在候选集合内。
+- **隐私**：`deepenMode=auto` 时会把候选文件的节选发给所选模型；用云端模型即意味着这些节选会出本机。不想外发就设 `deepenMode: rules`（完全本地规则），或把 `deepenProvider/deepenModel` 指向本地 Ollama 模型。
+- **面板**：交办表单与任务详情里的深化稿会显示「由模型深化（model）/ 本地规则稿」，回落时显示 `模型深化未采纳：原因`；面板提交交办的 API 超时提升到 120 秒。
+
 ## 配置（`cordis.patch.yml` 的 row config）
 
 | 键 | 默认 | 说明 |
@@ -147,6 +155,10 @@ plugin_manager set_plugin target=include:bao enabled=true
 | `subtaskAutoReview` | `true` | 子任务完成后是否自动起独立审核会话 |
 | `reviewPreset` | `bao` | 独立审核会话使用的 agent preset |
 | `subtaskReviewTimeoutMinutes` | `15` | 独立审核会话的超时分钟数 |
+| `deepenMode` | `auto` | `auto`=建卡后让模型深化六段稿（失败回落规则稿）；`rules`=只用本地规则，不调模型 |
+| `deepenProvider` | `空` | 深化用模型提供方；空则跟随宿主默认模型 |
+| `deepenModel` | `空` | 深化用模型；空则跟随宿主默认模型 |
+| `deepenTimeoutSeconds` | `45` | 模型深化超时（秒），超时回落规则稿 |
 
 ## 企业微信指令（v0.4）
 
@@ -189,7 +201,7 @@ plugin_manager set_plugin target=include:bao enabled=true
 ## 边界（诚实版）
 
 - 不做第二套任务库、翻译器或派单器；状态推进仍由看板/orchestrator 负责。
-- **深化是「本地规则稿」，不是 agent 级调研**：六段稿即时、可验收，但候选文件靠同义词启发式，不会读代码；真正的仓库调研仍由 C 类 gate 的会话完成。要更强稿，把 `deepenRequest` 的输入接本地模型即可，接口已分离。
+- **深化**：`deepenMode=rules` 时仍是「本地规则稿」，候选文件靠同义词启发式；`deepenMode=auto`（默认）会由模型读最多 3 个候选文件节选补全六段稿，但上限严格——不是 agent 级仓库调研，真正的仓库调研仍由 C 类 gate 的会话完成。模型不可用/超时/输出不合规时回落规则稿，建卡不受影响。
 - **自动选项目按宿主进程 cwd 匹配**：DSH 宿主 cwd 不是会话工作区时（例如桌面版），`auto` 会回退到「全局」；面板下拉可显式选项目，agent 工具可显式传 `project`。
 - 面板依赖 DSH 侧边栏/中间列 DOM；结构大改时入口可能暂时消失，自愈观察器会重挂，但工具与路由不受影响。
 - 不做移动端；IM 只做单向摘要推送（新待拍板/新卡住），不做双向对话。
@@ -222,7 +234,7 @@ node --test test/board.test.mjs test/triage.test.mjs
 
 分诊逻辑在 `lib/triage.mjs`（纯函数，可注入 now/activity），HTTP 在 `lib/board.mjs`，宿主装配在 `lib/index.mjs`，面板在 `lib/client.js`。
 
-测试覆盖：等待/该做/阻塞/开工分诊与排序、活动判龄、WIP 超限与项目空转、`resolveProject`（显式/模糊/工作区回退）、标题推导、建卡描述模板、同名去重、`deepen` 关键词/候选文件/风险词/六段稿/验收降级，以及 `board.mjs` 读写路径与超时（共 21 例）。
+测试覆盖：等待/该做/阻塞/开工分诊与排序、活动判龄、WIP 超限与项目空转、`resolveProject`（显式/模糊/工作区回退）、标题推导、建卡描述模板、同名去重、`deepen` 关键词/候选文件/风险词/六段稿/验收降级、模型深化（选模型、限读文件、JSON 容错、C 类不降级、超时/报错回落规则稿）、子任务监管/审核/持久化/通知与 HTTP 路由（共 86 例）。
 
 ## 实测记录（2026-12-14）
 
