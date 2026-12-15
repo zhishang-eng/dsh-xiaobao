@@ -82,6 +82,17 @@ plugin_manager set_plugin target=include:bao enabled=true
 
 > preset 由本 bundle 的 `cordis.patch.yml` 第二个 `- insert:` 块声明。改完执行 `plugin_manager set_plugin target=include:preset-bao enabled=false` 再 `enabled=true` 生效。
 
+## v0.7 增量（2026-12-15）：汇报网关 + 一键宝模式会话
+
+- **每日简报**（`lib/digest.mjs`）：近 24 小时完成了什么 → 今天先做哪张 → 谁在等你拍板 → 哪些卡住了；默认每天 `digestTime`（08:30）推一次到 IM，同一天不重推，休眠错过开机补推一次。纯函数、无 IO，方便单测。
+- **`bao_digest` 工具**：会话里问「今天怎么样 / 给我一份日报 / 推一份简报」时调用；只有用户明确要推才 `send=true`。
+- **面板「推简报」**：`POST /api/dsh-bao/digest?send=1`，即时生成并推送。
+- **新完成播报**：`notifyOnDone`（默认开）——卡变 done 时推一条完成播报（最多列 5 张），首次启动只播种不刷历史。
+- **面板「宝模式汇报」一键入口**：不用手动新建会话再选 Agent。点一下 → `POST /api/dsh-bao/report-session` → 宿主用 `ctx.agents.create({ meta: { cwd, agentPreset: 'bao' }, setup: mount('bao') })` 真开一个「宝」模式会话并发出汇报请求 → 面板跳到该会话。
+  - 预设尚未注册（典型：刚升级/刚装插件还没重启 DSH）时返回 503 并提示重启，不会建半截会话。
+  - `bao_selfcheck` 新增 `preset` 项：能一眼看出「宝」模式有没有注册；没有 `agentPresets` 服务的宿主（CLI/headless）只算提示不判失败。
+  - 会话 `cwd` 默认主目录，可在请求体里传 `cwd` 覆盖。
+
 ## 配置（`cordis.patch.yml` 的 row config）
 
 | 键 | 默认 | 说明 |
@@ -93,6 +104,9 @@ plugin_manager set_plugin target=include:bao enabled=true
 | `wipLimit` | `2` | 每项目同时在推进的上限，超出记风险 |
 | `focusLimit` | `3` | 焦点区最多展示几条 |
 | `imWebhook` | `空` | 飞书/企业微信机器人 webhook；支持 `feishu` 文本消息与企微 `msgtype=text` |
+| `digestEnabled` | `true` | 是否每天定时推每日简报 |
+| `digestTime` | `08:30` | 每日简报推送时刻（本地时间 HH:MM） |
+| `notifyOnDone` | `true` | 卡完成时是否推一条完成播报 |
 | `wecomBotId` | `空` | 企微智能机器人「长连接」BotID |
 | `wecomBotSecret` | `空` | 企微智能机器人「长连接」Secret（与 URL 回调的 Token/AESKey 不是同一套） |
 | `wecomAllowUsers` | `空` | 允许下指令的企微 userid，逗号分隔；空=不限制 |
