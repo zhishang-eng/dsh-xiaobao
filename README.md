@@ -140,6 +140,8 @@ plugin_manager set_plugin target=include:bao enabled=true
 - **审核结论只认最后一行**：`parseReviewVerdict` 取审核输出的最后一个非空行（容忍列表符/加粗/反引号/句末标点），严格匹配 `REVIEW: PASS` 或 `REVIEW: CHANGES`；正文引用执行者原文里的旧结论不再误判，无明确末行结论一律 `review_error`。
 - **符号链接越界封堵**：`readCandidateFiles` 在 `resolve` 前缀检查后再 `realpath` 复核，候选路径通过符号链接/目录联接逃出工作区会被跳过。
 - **模块拆分**：`lib/subtask.mjs` 只留状态机；纯函数/提示词/渲染移到 `lib/subtask-render.mjs`，落盘移到 `lib/subtask-store.mjs`（导出面不变）。
+- **CI**：`.github/workflows/verify.yml` 在 push/PR 时跑 `node verify.mjs`。
+
 ## 配置（`cordis.patch.yml` 的 row config）
 
 | 键 | 默认 | 说明 |
