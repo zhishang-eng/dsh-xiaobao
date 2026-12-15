@@ -67,6 +67,21 @@ plugin_manager set_plugin target=include:bao enabled=true
 
 安装后无需重启：插件文件变更会随 profile 重组热加载；页面上的面板走 Client HMR（未开 `dev:web` 时刷新页面即可）。
 
+## 宝模式（v0.6）：专用 Agent preset
+
+装好后，新会话选 Agent 时会多一个「宝」模式（loader row `preset-bao`）。它和标准模式共用同一份看板数据，但工具面是收敛的：
+
+| | 标准模式 | 宝模式 |
+|---|---|---|
+| 分诊 / 交办工具 | `bao_triage` / `bao_intake` / `bao_selfcheck` | 同左（宿主注册，两种模式都在） |
+| 编码工具（bash / pwsh / edit / grep…） | 有 | 无 |
+| 文件 | 读写 | 只读 `read` |
+| 角色 | 编码 agent | 注意力助理：先给结论，再给证据 |
+
+用法：开会话时选「宝」，它就只做分诊、交办、深化和汇报，不会写着写着去改代码；要落地实现时切回标准模式，把卡号丢进去。
+
+> preset 由本 bundle 的 `cordis.patch.yml` 第二个 `- insert:` 块声明。改完执行 `plugin_manager set_plugin target=include:preset-bao enabled=false` 再 `enabled=true` 生效。
+
 ## 配置（`cordis.patch.yml` 的 row config）
 
 | 键 | 默认 | 说明 |

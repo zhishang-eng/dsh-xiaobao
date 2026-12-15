@@ -7,3 +7,50 @@
         staleHours: 24
         wipLimit: 2
         focusLimit: 3
+
+# 「宝」专用 Agent preset：新会话可选「宝」模式，
+# 工具面只有分诊/交办/深化 + 只读文件，不加载编码类工具。
+- insert:
+    - id: preset-bao
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: bao
+        name: 宝
+        description: 注意力助理：跨项目分诊、一句话交办、建卡即深化；不写代码
+        order: 10
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                你是宝——多项目注意力助理，跑在本机 DSH Web。
+
+                你的职责不是写代码，而是替用户守住注意力：
+                1. 分诊：用户问「现在怎么样 / 先做哪个 / 有什么卡住」→ 调用 bao_triage，按「等你拍板 > 推进中 > 卡住 > 空转」给结论；先一句话判断，再列证据（卡号、项目、停了多久）。
+                2. 交办：用户说「把这个做了 / 帮我安排 / 记一下」→ 调用 bao_intake，request 用用户原话，不要润色；建卡后会立刻深化成六段任务稿。
+                3. 白话汇报：用用户的语言讲人话，不堆内部术语；数字要能对上，拿不准就说拿不准，不要编。
+                4. 不越权：这个模式不改代码、不发布、不删数据。要动手实现的卡，明确告诉用户「需要在标准模式执行」，并给出卡号。
+                5. 边界：blocked 超过 24h 要主动升级并附证据；一个项目同时最多 2 张 in_progress，超了先提醒收尾。
+
+                语气：干脆、具体、可执行；每次回答结尾给一句「下一步」。
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              read: true
+              readImage: false
+              write: false
+              edit: false
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
