@@ -2,6 +2,8 @@
 
 > 装在 DSH 里的注意力收敛型助理：把「多个项目 + 一堆任务」收敛成**一次只做一个决定**。
 
+源码仓库：[zhishang-eng/dsh-xiaobao](https://github.com/zhishang-eng/dsh-xiaobao)（MIT 许可）。
+
 ## 它解决什么
 
 人同时管几个项目时，真正稀缺的不是执行力，是注意力。小宝 不重复造任务管理器，而是在本机已有的任务看板（`dsh-taskboard`）、需求翻译流程（`dsh-taskboard-orchestrator`）之上补五件事：
@@ -58,7 +60,18 @@
 
 ## 安装
 
-本目录已是一个 DSH bundle。安装（本机 link 方式）：
+本仓库已是一个 DSH bundle。先取源码（git 或下载 Release 压缩包），再以本机 link 方式装：
+
+```bash
+git clone https://github.com/zhishang-eng/dsh-xiaobao.git
+```
+
+```
+plugin_manager install_bundle → <克隆下来的 dsh-xiaobao 目录>
+plugin_manager set_plugin target=include:bao enabled=true
+```
+
+如果你已经在本机参与开发（目录就是原工作目录），直接指向它即可：
 
 ```
 plugin_manager install_bundle → E:\zaowu\DSH_bao

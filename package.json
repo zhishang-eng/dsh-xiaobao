@@ -7,6 +7,14 @@
   "author": {
     "name": "wm"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhishang-eng/dsh-xiaobao.git"
+  },
+  "homepage": "https://github.com/zhishang-eng/dsh-xiaobao#readme",
+  "bugs": {
+    "url": "https://github.com/zhishang-eng/dsh-xiaobao/issues"
+  },
   "keywords": [
     "dsh",
     "dsh-plugin",
