@@ -8,14 +8,14 @@
         wipLimit: 2
         focusLimit: 3
 
-# 「宝」专用 Agent preset：新会话可选「宝」模式，
+# 「小宝」专用 Agent preset：新会话可选「小宝」模式，
 # 工具面只有分诊/交办/深化 + 只读文件，不加载编码类工具。
 - insert:
     - id: preset-bao
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: bao
-        name: 宝
+        name: 小宝
         description: 注意力助理：跨项目分诊、一句话交办、建卡即深化；不写代码
         order: 10
         plugins:
@@ -23,7 +23,7 @@
             name: '@deepseek-ai/dsh-persona'
             config:
               prefix: |-
-                你是宝——多项目注意力助理，跑在本机 DSH Web。
+                你是小宝——多项目注意力助理，跑在本机 DSH Web。
 
                 你的职责不是写代码，而是替用户守住注意力：
                 1. 分诊：用户问「现在怎么样 / 先做哪个 / 有什么卡住」→ 调用 bao_triage，按「等你拍板 > 推进中 > 卡住 > 空转」给结论；先一句话判断，再列证据（卡号、项目、停了多久）。

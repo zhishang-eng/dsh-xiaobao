@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-// 面板「宝模式汇报」一键入口：POST /api/dsh-bao/report-session
+// 面板「小宝模式汇报」一键入口：POST /api/dsh-bao/report-session
 // 必须真走 ctx.agents.create + agentPresets.mount('bao') + followup，
 // 且预设没注册（没重启 DSH）时要说人话，不能静默失败。
 process.env.DSH_BAO_NO_SECRETS = '1'
@@ -137,8 +137,8 @@ test('report-session：走 agents.create + mount(bao) + followup，并返回 ses
     await new Promise((resolve) => setTimeout(resolve, 800))
     assert.equal(log.disposed, 1, '回合结束后应 dispose 句柄，避免常驻')
   } finally {
-    for (const dispose of mock.disposers) dispose()
-    rmSync(SANDBOX, { recursive: true, force: true })
+    for (const dispose of mock.disposers) await dispose()
+    rmSync(SANDBOX, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 })
 
@@ -163,8 +163,8 @@ test('report-session：预设未注册（没重启 DSH）→ 503 且说清原因
     assert.match(res.body.error, /重启 DSH/)
     assert.equal(log.created.length, 0, '预设没注册时不能建半截会话')
   } finally {
-    for (const dispose of mock.disposers) dispose()
-    rmSync(SANDBOX, { recursive: true, force: true })
+    for (const dispose of mock.disposers) await dispose()
+    rmSync(SANDBOX, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 })
 
@@ -182,8 +182,8 @@ test('report-session：宿主没有 agents 服务 → 503；非 POST → 405', a
     assert.equal(res.body.ok, false)
     assert.match(res.body.error, /agents/)
   } finally {
-    for (const dispose of mock.disposers) dispose()
-    rmSync(SANDBOX, { recursive: true, force: true })
+    for (const dispose of mock.disposers) await dispose()
+    rmSync(SANDBOX, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 })
 
@@ -215,7 +215,7 @@ test('selfcheck 带 preset 项：已注册 → ok；未注册 → 失败且给�
       assert.equal(res.status, 200)
       return res.body
     } finally {
-      for (const dispose of mock.disposers) dispose()
+      for (const dispose of mock.disposers) await dispose()
     }
   }
 

@@ -1,12 +1,12 @@
-# 宝（npm: dsh-xiaobao）
+# 小宝（npm: dsh-xiaobao）
 
 > 装在 DSH 里的注意力收敛型助理：把「多个项目 + 一堆任务」收敛成**一次只做一个决定**。
 
 ## 它解决什么
 
-人同时管几个项目时，真正稀缺的不是执行力，是注意力。宝 不重复造任务管理器，而是在本机已有的任务看板（`dsh-taskboard`）、需求翻译流程（`dsh-taskboard-orchestrator`）之上补五件事：
+人同时管几个项目时，真正稀缺的不是执行力，是注意力。小宝 不重复造任务管理器，而是在本机已有的任务看板（`dsh-taskboard`）、需求翻译流程（`dsh-taskboard-orchestrator`）之上补五件事：
 
-1. **统一入口**：侧边栏「宝」，一个面板看全部项目；角标 = 等你拍板 + 该做。
+1. **统一入口**：侧边栏「小宝」，一个面板看全部项目；角标 = 等你拍板 + 该做。
 2. **注意力分诊**：该拍板的急事 → 该做清单（所有 todo，按到期/优先级/最近活动排）→ 卡住 → 在推进；只给 3 条焦点。
 3. **就地处理**：卡片上直接「开始 / 搁置 / 备注」，不用跳回看板。
 4. **一句话交办 + 同步深化**：面板或会话里一句话落成任务卡，保留原话、自动选项目、同名去重；建卡后 **立刻本地深化**成六段稿（目标/现状/改动范围/涉及文件/验收/验证/风险）写回评论，A 类不用等、不轮询；C 类高风险仍交给看板需求翻译 gate 复核。
@@ -37,7 +37,7 @@
 
 ## 后端矩阵（v0.5）
 
-宝不把看板当硬依赖：三种后端，一个开关。
+小宝不把看板当硬依赖：三种后端，一个开关。
 
 | backend | 依赖 | 什么时候用 |
 |---|---|---|
@@ -53,7 +53,7 @@
 
 1. `plugin_manager install_bundle → <本目录或发布包>`；
 2. `plugin_manager set_plugin target=include:bao enabled=true`；
-3. 侧边栏点「宝」。**没有看板也能用**：`auto` 探测不到 47825 时会落到本地清单，同样能分诊、交办、就地改状态；
+3. 侧边栏点「小宝」。**没有看板也能用**：`auto` 探测不到 47825 时会落到本地清单，同样能分诊、交办、就地改状态；
 4. 想接看板：装 `dsh-taskboard` 后保持 `backend: auto` 即可，无需改代码。
 
 ## 安装
@@ -67,30 +67,30 @@ plugin_manager set_plugin target=include:bao enabled=true
 
 安装后无需重启：插件文件变更会随 profile 重组热加载；页面上的面板走 Client HMR（未开 `dev:web` 时刷新页面即可）。
 
-## 宝模式（v0.6）：专用 Agent preset
+## 小宝模式（v0.6）：专用 Agent preset
 
-装好后，新会话选 Agent 时会多一个「宝」模式（loader row `preset-bao`）。它和标准模式共用同一份看板数据，但工具面是收敛的：
+装好后，新会话选 Agent 时会多一个「小宝」模式（loader row `preset-bao`）。它和标准模式共用同一份看板数据，但工具面是收敛的：
 
-| | 标准模式 | 宝模式 |
+| | 标准模式 | 小宝模式 |
 |---|---|---|
 | 分诊 / 交办工具 | `bao_triage` / `bao_intake` / `bao_selfcheck` | 同左（宿主注册，两种模式都在） |
 | 编码工具（bash / pwsh / edit / grep…） | 有 | 无 |
 | 文件 | 读写 | 只读 `read` |
 | 角色 | 编码 agent | 注意力助理：先给结论，再给证据 |
 
-用法：开会话时选「宝」，它就只做分诊、交办、深化和汇报，不会写着写着去改代码；要落地实现时切回标准模式，把卡号丢进去。
+用法：开会话时选「小宝」，它就只做分诊、交办、深化和汇报，不会写着写着去改代码；要落地实现时切回标准模式，把卡号丢进去。
 
 > preset 由本 bundle 的 `cordis.patch.yml` 第二个 `- insert:` 块声明。改完执行 `plugin_manager set_plugin target=include:preset-bao enabled=false` 再 `enabled=true` 生效。
 
-## v0.7 增量（2026-12-15）：汇报网关 + 一键宝模式会话
+## v0.7 增量（2026-12-15）：汇报网关 + 一键小宝模式会话
 
 - **每日简报**（`lib/digest.mjs`）：近 24 小时完成了什么 → 今天先做哪张 → 谁在等你拍板 → 哪些卡住了；默认每天 `digestTime`（08:30）推一次到 IM，同一天不重推，休眠错过开机补推一次。纯函数、无 IO，方便单测。
 - **`bao_digest` 工具**：会话里问「今天怎么样 / 给我一份日报 / 推一份简报」时调用；只有用户明确要推才 `send=true`。
 - **面板「推简报」**：`POST /api/dsh-bao/digest?send=1`，即时生成并推送。
 - **新完成播报**：`notifyOnDone`（默认开）——卡变 done 时推一条完成播报（最多列 5 张），首次启动只播种不刷历史。
-- **面板「宝模式汇报」一键入口**：不用手动新建会话再选 Agent。点一下 → `POST /api/dsh-bao/report-session` → 宿主用 `ctx.agents.create({ meta: { cwd, agentPreset: 'bao' }, setup: mount('bao') })` 真开一个「宝」模式会话并发出汇报请求 → 面板跳到该会话。
+- **面板「小宝模式汇报」一键入口**：不用手动新建会话再选 Agent。点一下 → `POST /api/dsh-bao/report-session` → 宿主用 `ctx.agents.create({ meta: { cwd, agentPreset: 'bao' }, setup: mount('bao') })` 真开一个「小宝」模式会话并发出汇报请求 → 面板跳到该会话。
   - 预设尚未注册（典型：刚升级/刚装插件还没重启 DSH）时返回 503 并提示重启，不会建半截会话。
-  - `bao_selfcheck` 新增 `preset` 项：能一眼看出「宝」模式有没有注册；没有 `agentPresets` 服务的宿主（CLI/headless）只算提示不判失败。
+  - `bao_selfcheck` 新增 `preset` 项：能一眼看出「小宝」模式有没有注册；没有 `agentPresets` 服务的宿主（CLI/headless）只算提示不判失败。
   - 会话 `cwd` 默认主目录，可在请求体里传 `cwd` 覆盖。
 
 ## 配置（`cordis.patch.yml` 的 row config）
@@ -126,7 +126,7 @@ plugin_manager set_plugin target=include:bao enabled=true
 - **`bao_intake`**：把一句话交办变成任务卡。参数 `request`（必填，用户原话）、`project`、`title`、`acceptance`；同项目同名未完成卡不会重复创建。
 - **`bao_selfcheck`**：自审查。返回 `ok / version / checks[] / counts`，其中 `im` 为 warn 不算失败。
 
-系统提示段（order 207）约定：交办先确认项目与验收再建卡；汇报用「卡号 + 一句话标题 + 卡了多久」；一次只抛一个待决定问题；被问「宝还准不准」时先跑 `bao_selfcheck`。
+系统提示段（order 207）约定：交办先确认项目与验收再建卡；汇报用「卡号 + 一句话标题 + 卡了多久」；一次只抛一个待决定问题；被问「小宝还准不准」时先跑 `bao_selfcheck`。
 
 ## HTTP 接口（仅 loopback）
 
