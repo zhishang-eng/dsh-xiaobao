@@ -1,8 +1,8 @@
-# 小宝（npm: dsh-xiaobao）
+# 小宝（dsh-xiaobao）
 
 > 装在 DSH 里的注意力收敛型助理：把「多个项目 + 一堆任务」收敛成**一次只做一个决定**。
 
-源码仓库：[zhishang-eng/dsh-xiaobao](https://github.com/zhishang-eng/dsh-xiaobao)（MIT 许可）。
+源码与发布：[zhishang-eng/dsh-xiaobao](https://github.com/zhishang-eng/dsh-xiaobao)（MIT 许可）。npm 暂未上架，请用 Release 附件或源码安装。
 
 ## 它解决什么
 
@@ -60,14 +60,15 @@
 
 ## 安装
 
-本仓库已是一个 DSH bundle。先取源码（git 或下载 Release 压缩包），再以本机 link 方式装：
+本仓库已是一个 DSH bundle。先取得插件目录，二选一：
 
-```bash
-git clone https://github.com/zhishang-eng/dsh-xiaobao.git
-```
+- 下载 [v0.7.1 Release 附件 dsh-xiaobao-0.7.1.tgz](https://github.com/zhishang-eng/dsh-xiaobao/releases/download/v0.7.1/dsh-xiaobao-0.7.1.tgz)，解压到任意目录；
+- 或 `git clone https://github.com/zhishang-eng/dsh-xiaobao.git`。
+
+再以本机 link 方式装：
 
 ```
-plugin_manager install_bundle → <克隆下来的 dsh-xiaobao 目录>
+plugin_manager install_bundle → <解压或克隆下来的 dsh-xiaobao 目录>
 plugin_manager set_plugin target=include:bao enabled=true
 ```
 
