@@ -1,6 +1,6 @@
 {
   "name": "dsh-xiaobao",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "type": "module",
   "description": "小宝：把多个项目收敛成一次只做一个决定的注意力助理（分诊面板 + 该做清单 + 就地操作 + 交办即深化 + 自审查 + IM 通知 + 企微指令）。",
   "license": "MIT",

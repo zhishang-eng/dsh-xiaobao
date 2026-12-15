@@ -6,13 +6,14 @@
 
 ## 它解决什么
 
-人同时管几个项目时，真正稀缺的不是执行力，是注意力。小宝 不重复造任务管理器，而是在本机已有的任务看板（`dsh-taskboard`）、需求翻译流程（`dsh-taskboard-orchestrator`）之上补五件事：
+人同时管几个项目时，真正稀缺的不是执行力，是注意力。小宝 不重复造任务管理器，而是在本机已有的任务看板（`dsh-taskboard`）、需求翻译流程（`dsh-taskboard-orchestrator`）之上补六件事：
 
 1. **统一入口**：侧边栏「小宝」，一个面板看全部项目；角标 = 等你拍板 + 该做。
 2. **注意力分诊**：该拍板的急事 → 该做清单（所有 todo，按到期/优先级/最近活动排）→ 卡住 → 在推进；只给 3 条焦点。
 3. **就地处理**：卡片上直接「开始 / 搁置 / 备注」，不用跳回看板。
 4. **一句话交办 + 同步深化**：面板或会话里一句话落成任务卡，保留原话、自动选项目、同名去重；建卡后 **立刻深化**成六段稿（目标/现状/改动范围/涉及文件/验收/验证/风险）写回评论——`deepenMode=auto`（默认）让模型读少量候选文件补全，超时/报错/不合规自动回落本地规则稿；C 类高风险仍交给看板需求翻译 gate 复核。
 5. **自审查 + IM 摘要**：`bao_selfcheck` 检查数据新鲜度、计数一致性、blocked 是否有解释、IM 是否配置；新出现的待拍板/卡住项可推飞书或企业微信。
+6. **子任务监管**：`bao_subtask` 按卡起一个「标准模式（可写）」子任务执行并监管（暂停 / 纠正 / 重跑 / 独立审核）；交付须独立审核 PASS 或用户明确授权验收。
 
 ## v0.3 增量（2026-12-14）：同步深化
 
@@ -33,9 +34,9 @@
 - `该做` 清单：普通 todo 不再被漏报；`counts.todos`、`triage.todos` 与面板一致。
 - 活动判龄：blocked 风险改用「最近活动时间」（任务 updatedAt / createdAt / 最近评论取最大），P-5 那种「活干完了但卡没更新」不再报假风险。
 - 就地操作：`POST /api/dsh-bao/action` 支持 `status`（backlog/todo/in_progress/blocked/in_review/done）与 `comment`；面板按钮即时写回并刷新。
-- ~~交办翻译可见：面板轮询译稿~~（v0.3 起由同步深化取代，`bao_task` 仍可查 C 类 gate 的译稿）。
+- ~~交办翻译可见：面板轮询译稿~~（v0.3 起由同步深化取代）。
 - `bao_selfcheck` 工具 + 面板「自检」按钮；`POST /api/dsh-bao/notify-test` 发测试通知。
-- 面板 30 秒轮询，页面隐藏时暂停，回到前台立即刷新。
+- 面板空闲时 30 秒轮询，有执行中/审核中子任务时加快到 5 秒；页面隐藏时暂停，回到前台立即刷新。
 
 ## 后端矩阵（v0.5）
 
@@ -62,7 +63,7 @@
 
 本仓库已是一个 DSH bundle。先取得插件目录，二选一：
 
-- 下载 [v0.7.1 Release 附件 dsh-xiaobao-0.7.1.tgz](https://github.com/zhishang-eng/dsh-xiaobao/releases/download/v0.7.1/dsh-xiaobao-0.7.1.tgz)，解压到任意目录；
+- 下载 [v0.10.1 Release 附件 dsh-xiaobao-0.10.1.tgz](https://github.com/zhishang-eng/dsh-xiaobao/releases/download/v0.10.1/dsh-xiaobao-0.10.1.tgz)，解压到任意目录；
 - 或 `git clone https://github.com/zhishang-eng/dsh-xiaobao.git`。
 
 再以本机 link 方式装：
@@ -79,7 +80,7 @@ plugin_manager install_bundle → E:\zaowu\DSH_bao
 plugin_manager set_plugin target=include:bao enabled=true
 ```
 
-安装后无需重启：插件文件变更会随 profile 重组热加载；页面上的面板走 Client HMR（未开 `dev:web` 时刷新页面即可）。
+装好后执行 `plugin_manager set_plugin target=include:bao enabled=false` 再 `enabled=true` 重载插件（或重启 DSH）使新工具、路由与 preset 生效；面板本身刷新页面即可。
 
 ## 小宝模式（v0.6）：专用 Agent preset
 
@@ -133,13 +134,19 @@ plugin_manager set_plugin target=include:bao enabled=true
 - **隐私**：`deepenMode=auto` 时会把候选文件的节选发给所选模型；用云端模型即意味着这些节选会出本机。不想外发就设 `deepenMode: rules`（完全本地规则），或把 `deepenProvider/deepenModel` 指向本地 Ollama 模型。
 - **面板**：交办表单与任务详情里的深化稿会显示「由模型深化（model）/ 本地规则稿」，回落时显示 `模型深化未采纳：原因`；面板提交交办的 API 超时提升到 120 秒。
 
+## v0.10.1 增量（2026-12-15）：评审整改
+
+- **派单互斥**：`bao_subtask` 的 `start` 在卡片已是 `in_progress` 或带运行中标签（`intake:running` / `dispatch:running` / `worker:running`）时拒绝启动，提示等外部 worker 结束或先清运行标签；`rerun` 也拒绝带运行中标签的卡（暂停后的自家卡可重跑）。避免小宝与看板 orchestrator 同卡双写。
+- **审核结论只认最后一行**：`parseReviewVerdict` 取审核输出的最后一个非空行（容忍列表符/加粗/反引号/句末标点），严格匹配 `REVIEW: PASS` 或 `REVIEW: CHANGES`；正文引用执行者原文里的旧结论不再误判，无明确末行结论一律 `review_error`。
+- **符号链接越界封堵**：`readCandidateFiles` 在 `resolve` 前缀检查后再 `realpath` 复核，候选路径通过符号链接/目录联接逃出工作区会被跳过。
+- **模块拆分**：`lib/subtask.mjs` 只留状态机；纯函数/提示词/渲染移到 `lib/subtask-render.mjs`，落盘移到 `lib/subtask-store.mjs`（导出面不变）。
 ## 配置（`cordis.patch.yml` 的 row config）
 
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `backend` | `auto` | `auto` 探测看板、不可达则落本地；`local` 只用本地清单；`taskboard` 强制看板 |
 | `apiBase` | `http://127.0.0.1:47825` | 任务看板 HTTP API |
-| `pollMinutes` | `5` | 宿主后台刷新分诊快照的间隔（分钟）；面板自己每 30 秒拉一次 |
+| `pollMinutes` | `5` | 宿主后台刷新分诊快照的间隔（分钟）；面板空闲时最多每 30 秒拉一次，有活跃子任务时加快到每 5 秒 |
 | `staleHours` | `24` | blocked 超过多久算「卡住」 |
 | `wipLimit` | `2` | 每项目同时在推进的上限，超出记风险 |
 | `focusLimit` | `3` | 焦点区最多展示几条 |
@@ -173,7 +180,7 @@ plugin_manager set_plugin target=include:bao enabled=true
 - **`bao_triage`**：返回全局（或单项目）分诊：`counts / focus / todos / attention / byProject / risks`。用户问「先做哪个 / 有什么等我 / 有没有卡住」时用。
 - **`bao_intake`**：把一句话交办变成任务卡。参数 `request`（必填，用户原话）、`project`、`title`、`acceptance`；同项目同名未完成卡不会重复创建。
 - **`bao_selfcheck`**：自审查。返回 `ok / version / checks[] / counts`，其中 `im` 为 warn 不算失败。
-- **`bao_subtask`**：按卡启动并监管「标准模式（可写）」子任务。`action` 可选 `start / status / output / correct / pause / rerun / review / accept`；参数 `task`（卡号）、`runId`、`cwd`、`timeoutMinutes`、`timeoutSeconds`、`mode=standard`、`prompt`、`text`、`note`、`reason`、`autoReview`、`tail`、`authorizedByUser`、`authorization`。详见下方 v0.8 说明。
+- **`bao_subtask`**：按卡启动并监管「标准模式（可写）」子任务。`action` 可选 `start / status / output / correct / pause / rerun / review / accept`；参数 `task`（卡号）、`runId`、`cwd`、`timeoutMinutes`、`timeoutSeconds`、`mode=standard`、`prompt`、`text`、`note`、`reason`、`autoReview`、`tail`、`authorizedByUser`、`authorization`。详见上方 v0.8 / v0.10.1 说明。
 
 系统提示段（order 207）约定：交办先确认项目与验收再建卡；汇报用「卡号 + 一句话标题 + 卡了多久」；一次只抛一个待决定问题；被问「小宝还准不准」时先跑 `bao_selfcheck`。
 
@@ -190,24 +197,24 @@ plugin_manager set_plugin target=include:bao enabled=true
 | POST | `/api/dsh-bao/notify-test` | 发一条测试 IM 通知 |
 | GET/POST | `/api/dsh-bao/subtask` | GET 查子任务状态 / 列表；POST `{action, runId/task, ...}` 白名单动作（暂停 / 纠正 / 重跑 / 审核 / 启动），拒绝 `accept` |
 
-非 loopback 请求一律 403。写操作只有：建卡、改状态、加评论、发通知。
+非 loopback 请求一律 403。写操作包括：建卡、改状态、加评论、发通知，以及子任务的启动/暂停/纠正/重跑/审核与运行快照落盘。
 
 ## 数据与降级
 
 - 分诊快照落盘：`~/.dsh/storages/dsh-bao/triage.json`；IM 去重键：`~/.dsh/storages/dsh-bao/notified.json`；子任务运行快照：`~/.dsh/storages/dsh-bao/subtasks.json`（重启后未结束的运行标 `interrupted`，可重跑）。
 - 看板不可用：工具与面板返回错误并保留上次快照；不会阻塞会话。
-- `dispatchEnabled=false`（默认）时，交办只建卡不自动执行；执行与否以看板为准。
+- `dispatchEnabled=false`（默认）时，交办只建卡不自动执行；看板侧执行依赖 `dispatchEnabled=true` 的 orchestrator。小宝自己的子任务走 `bao_subtask`（按卡启动标准模式会话），与看板 orchestrator 互斥：卡片已 in_progress 或带运行中标签时小宝拒绝派单。
 
 ## 边界（诚实版）
 
-- 不做第二套任务库、翻译器或派单器；状态推进仍由看板/orchestrator 负责。
+- 不做第二套任务库或翻译器；看板仍是任务状态的事实源。小宝能按卡启动标准模式子任务（`bao_subtask` / 面板「派小宝干」），但卡片已被外部 worker 占用时拒绝重复派单；交付进入 done 必须经独立审核会话判定 PASS 或用户明确授权验收。
 - **深化**：`deepenMode=rules` 时仍是「本地规则稿」，候选文件靠同义词启发式；`deepenMode=auto`（默认）会由模型读最多 3 个候选文件节选补全六段稿，但上限严格——不是 agent 级仓库调研，真正的仓库调研仍由 C 类 gate 的会话完成。模型不可用/超时/输出不合规时回落规则稿，建卡不受影响。
 - **自动选项目按宿主进程 cwd 匹配**：DSH 宿主 cwd 不是会话工作区时（例如桌面版），`auto` 会回退到「全局」；面板下拉可显式选项目，agent 工具可显式传 `project`。
 - 面板依赖 DSH 侧边栏/中间列 DOM；结构大改时入口可能暂时消失，自愈观察器会重挂，但工具与路由不受影响。
-- 不做移动端；IM 只做单向摘要推送（新待拍板/新卡住），不做双向对话。
+- 不做移动端；群机器人 webhook 只做单向摘要推送（待拍板/卡住/完成播报/子任务状态变化），双向指令走企微智能机器人长连接（v0.4）。
 - **企微长连接只能被动回复**：用户不发消息，机器人不能主动开口（官方限制）；主动通知走群机器人 webhook，不要混用。
 - 企微同一机器人只允许一条长连接，新连接会踢掉旧的；切到长连接后，原来的 URL 回调 Token/AESKey 作废。
-- `开始` 只是把卡推进 `in_progress`，真正执行依赖看板 `dispatchEnabled=true`；worker 失败仍由看板/AI 兜底。
+- 企微指令 `开始` 只是把卡推进 `in_progress`，真正执行依赖看板 orchestrator（`dispatchEnabled=true`）；小宝自己的执行走 `bao_subtask`。
 
 ## 出厂检验（每次改完必须跑）
 
@@ -232,18 +239,18 @@ cd ../my-plugin && node verify.mjs
 node --test test/board.test.mjs test/triage.test.mjs
 ```
 
-分诊逻辑在 `lib/triage.mjs`（纯函数，可注入 now/activity），HTTP 在 `lib/board.mjs`，宿主装配在 `lib/index.mjs`，面板在 `lib/client.js`。
+分诊逻辑在 `lib/triage.mjs`（纯函数，可注入 now/activity），HTTP 在 `lib/board.mjs`，宿主装配在 `lib/index.mjs`，面板在 `lib/client.js`；子任务状态机在 `lib/subtask.mjs`（纯函数渲染在 `lib/subtask-render.mjs`，落盘在 `lib/subtask-store.mjs`）。
 
-测试覆盖：等待/该做/阻塞/开工分诊与排序、活动判龄、WIP 超限与项目空转、`resolveProject`（显式/模糊/工作区回退）、标题推导、建卡描述模板、同名去重、`deepen` 关键词/候选文件/风险词/六段稿/验收降级、模型深化（选模型、限读文件、JSON 容错、C 类不降级、超时/报错回落规则稿）、子任务监管/审核/持久化/通知与 HTTP 路由（共 86 例）。
+测试覆盖：等待/该做/阻塞/开工分诊与排序、活动判龄、WIP 超限与项目空转、`resolveProject`（显式/模糊/工作区回退）、标题推导、建卡描述模板、同名去重、`deepen` 关键词/候选文件/风险词/六段稿/验收降级、模型深化（选模型、限读文件/realpath、JSON 容错、C 类不降级、超时/报错回落规则稿）、子任务监管/审核/持久化/通知/派单互斥与 HTTP 路由（共 88 例）。
 
 ## 实测记录（2026-12-14）
 
 - `bao_triage`：新会话可调用；真实看板返回「等你拍板 0 件 · 该做 3 件 · 在推进 0 件 · 风险 0 条」。
-- `bao_selfcheck`：新会话返回 `通过（0.2.0）`，board/freshness/counts/todos/blocked/focus 六项 pass，im 为 warn（未配置 webhook）。
+- `bao_selfcheck`：新会话返回通过（当时版本 0.2.0），board/freshness/counts/todos/blocked/focus 六项 pass，im 为 warn（未配置 webhook）。
 - 面板：角标 3；交办表单在顶部；三张 todo 各带 开始/搁置/备注；点「开始」该卡进入「在推进（1）」并自动刷新。
 - 同步深化：`bao_intake` 建卡后 0.03 秒写入六段稿（查询系统实跑：报价页请求 → `web/equip_quote.html` 等 3 个候选；图纸请求 → `api/routers/drawings.py`、`web/drawings.html`）；C 类（如「清理图纸日志」）自动标人审。
 - 交办：面板建卡 `LOCAL-21`（自测样例），保留原话+验收，需求翻译官接单（lane:A）；2 分钟内无译稿，显示「需求翻译中…」。测试卡已取消归档。
-- 路由：`/api/dsh-bao/*` 需要页面同源 cookie，命令行直连 55301 会 401，属正常鉴权；非 loopback 一律 403。
+- 路由：`/api/dsh-bao/*` 需要页面同源 cookie，命令行直连当时 Web 端口 55301 会 401（端口以实际 GUI 为准），属正常鉴权；非 loopback 一律 403。
 
 ## 编码守卫（2026-12-14）
 

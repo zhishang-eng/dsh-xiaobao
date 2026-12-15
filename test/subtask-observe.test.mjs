@@ -153,7 +153,7 @@ test('v0.9 通知：通过审核 / 审核退改 / 手动审核待发起 都推 I
     assert.equal(sent.length, 0, 'running 中间态不应推通知')
     pushWorkerDone(env, started1.run.sessionId, '实现完成，测试通过')
     const review1 = await waitFor(() => env.log.created.find((item) => item.sessionId !== started1.run.sessionId), { label: '自动审核会话' })
-    pushReviewDone(env, review1.sessionId, 'REVIEW: PASS\n所有检查通过')
+    pushReviewDone(env, review1.sessionId, '所有检查通过\nREVIEW: PASS')
     const notice1 = await waitFor(() => sent.find((item) => String(item.body.text ?? '').includes('子任务通过审核')), { label: '通过审核通知' })
     assert.ok(notice1.body.text.includes(card1.identifier))
     assert.ok(notice1.body.text.includes('通知通过卡'))
@@ -168,7 +168,7 @@ test('v0.9 通知：通过审核 / 审核退改 / 手动审核待发起 都推 I
     const createdBefore2 = env.log.created.length
     const review2 = await waitFor(() => env.log.created[createdBefore2], { label: '第二次自动审核会话' })
     assert.ok(review2.sessionId !== review1.sessionId)
-    pushReviewDone(env, review2.sessionId, 'REVIEW: CHANGES\n缺少边界用例')
+    pushReviewDone(env, review2.sessionId, '缺少边界用例\nREVIEW: CHANGES')
     const notice2 = await waitFor(() => sent.find((item) => String(item.body.text ?? '').includes('审核要求修改')), { label: '退改通知' })
     assert.ok(notice2.body.text.includes(card2.identifier))
     assert.ok(notice2.body.text.includes('缺少边界用例'))

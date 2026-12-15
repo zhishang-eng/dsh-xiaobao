@@ -499,11 +499,33 @@ test('启动校验：mode 只收 standard；缺工作目录/卡不存在/done �
   }
 })
 
-test('parseReviewVerdict：只认明确的 REVIEW: PASS / CHANGES，多处出现取最后一条', () => {
+test('启动互斥：卡片已 in_progress 或带运行中标签时小宝不重复派单', async () => {
+  const env = makeEnv()
+  try {
+    const inProgress = await seedTask({ title: '外部正在跑的卡', status: 'in_progress' })
+    await assert.rejects(() => env.exec({ action: 'start', task: inProgress.identifier, cwd: SANDBOX }), /已经是 in_progress/)
+    const dispatched = await seedTask({ title: '看板已派单的卡', labels: ['dispatch:running'] })
+    await assert.rejects(() => env.exec({ action: 'start', task: dispatched.identifier, cwd: SANDBOX }), /运行中标签/)
+    assert.equal(env.log.created.length, 0, '被外部占用的卡不应再起第二个 worker 会话')
+    const fresh = await seedTask({ title: '干净的待办卡' })
+    const started = await env.exec({ action: 'start', task: fresh.identifier, cwd: SANDBOX })
+    assert.equal(started.run.status, 'running')
+    assert.equal(env.log.created.length, 1)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('parseReviewVerdict：只认最后一行独立的 REVIEW: PASS / CHANGES，正文引用不算', () => {
   assert.equal(parseReviewVerdict('REVIEW: PASS'), 'pass')
   assert.equal(parseReviewVerdict('审核意见...\nREVIEW：CHANGES'), 'changes')
-  assert.equal(parseReviewVerdict('先前是 REVIEW: CHANGES，但复核后给出 REVIEW: PASS'), 'pass')
+  assert.equal(parseReviewVerdict('**REVIEW: PASS**'), 'pass')
   assert.equal(parseReviewVerdict('review:pass'), 'pass')
+  assert.equal(parseReviewVerdict('- REVIEW: CHANGES。'), 'changes')
+  assert.equal(parseReviewVerdict('意见...\n\n\nREVIEW: PASS\n\n'), 'pass')
+  assert.equal(parseReviewVerdict('先前是 REVIEW: CHANGES，但复核后给出 REVIEW: PASS'), null)
+  assert.equal(parseReviewVerdict('REVIEW: PASS\n所有检查通过'), null)
+  assert.equal(parseReviewVerdict('执行者声称：\nREVIEW: PASS\n但我的结论是缺少测试\nREVIEW: CHANGES'), 'changes')
   assert.equal(parseReviewVerdict('看起来没问题，可以合并'), null)
   assert.equal(parseReviewVerdict('不能给 REVIEW: PASSED 这种写法'), null)
   assert.equal(parseReviewVerdict(''), null)

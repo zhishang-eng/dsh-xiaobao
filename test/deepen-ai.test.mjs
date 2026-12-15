@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -122,6 +122,27 @@ test('readCandidateFiles 限读、截断、跳过二进制/超大/越界路径',
   assert.deepEqual(capped.map((file) => file.path), ['src/b.mjs', 'src/c.mjs', 'src/d.mjs'])
 
   assert.deepEqual(await readCandidateFiles('', ['src/quote.mjs']), [])
+  assert.deepEqual(await readCandidateFiles(join(SANDBOX, 'ws-not-exists'), ['src/quote.mjs']), [])
+})
+
+test('readCandidateFiles 拒绝通过符号链接/联接点逃出工作区的候选文件', async () => {
+  const root = join(SANDBOX, 'ws-link')
+  await mkdir(root, { recursive: true })
+  await writeFile(join(SANDBOX, 'outside-link.js'), 'export const secret = 1\n', 'utf8')
+  await writeFile(join(root, 'inside.js'), 'export const ok = 1\n', 'utf8')
+  // Windows 上 junction 无需管理员权限，最贴近真实逃逸路径；其他平台用普通目录符号链接。
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+  const linkPath = join(root, 'linked')
+  try {
+    await symlink(join(SANDBOX), linkPath, linkType)
+  } catch (error) {
+    // 某些受限环境禁止建链接：跳过而不误报；核心越界校验已由上一用例覆盖。
+    if (error?.code === 'EPERM' || error?.code === 'EACCES' || error?.code === 'ENOTSUP') return
+    throw error
+  }
+  const files = await readCandidateFiles(root, ['linked/outside-link.js', 'linked/..', 'inside.js'])
+  assert.deepEqual(files.map((file) => file.path), ['inside.js'])
+  assert.ok(!files.some((file) => file.text.includes('secret')))
 })
 
 test('buildDeepenPrompt 带上请求、验收、项目信息与文件节选', () => {
