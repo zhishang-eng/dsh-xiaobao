@@ -10,6 +10,8 @@ import { join, resolve } from 'node:path'
 process.env.DSH_BAO_NO_SECRETS = '1'
 const SANDBOX = mkdtempSync(join(tmpdir(), 'dsh-bao-subtask-'))
 process.env.DSH_BAO_LOCAL_STORE = join(SANDBOX, 'store')
+// 运行记录（subtasks.json）也落在临时目录，绝不污染真实 ~/.dsh 存储。
+process.env.DSH_HOME = SANDBOX
 
 const { apply } = await import('../lib/index.mjs')
 const { createLocalBackend } = await import('../lib/backends/local.mjs')

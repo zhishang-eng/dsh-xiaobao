@@ -117,6 +117,14 @@ plugin_manager set_plugin target=include:bao enabled=true
 - **授权验收**：只有用户明确说「你来验收 / 授权你验收」时，才可用 `action=accept` 并传 `authorizedByUser=true` + `authorization`（用户原话）；否则拒绝。执行者与小宝都不能自己开单自己判通过。
 - **配置**：`subtaskAutoReview`（默认 `true`）、`reviewPreset`（默认 `bao`）、`subtaskReviewTimeoutMinutes`（默认 `15`）。
 
+## v0.9 增量（2026-12-15）：子任务可见可管
+
+- **面板子任务区**：`/api/dsh-bao/triage` 响应附带 `subtasks`，面板在交办区下方列出子任务（状态、卡号、尝试次数、耗时、错误 / 审核意见）；有执行中或审核中的子任务时自动加快刷新。
+- **面板操作**：执行中可「暂停」「纠正」；失败 / 超时 / 要求修改 / 审核异常 / 中断后可「重跑」「纠正」「审核」；`todo` 卡片上新增「派小宝干」直接发起标准模式子任务（启动 / 重跑前有确认）。交付验收不提供面板按钮——`accept` 仍只能在会话里由用户明确授权。
+- **状态变化推 IM**（`notifyOnSubtask`，默认开，需配 `imWebhook`）：通过审核、审核要求修改、审核未给出结论、失败、超时、手动审核模式下待发起审核，各推一条到群机器人；running / reviewing 等中间态不推，避免刷屏。
+- **运行记录持久化**：每次状态跳变把运行快照原子写入 `~/.dsh/storages/dsh-bao/subtasks.json`（保留最近 50 条）。插件重载或 DSH 重启后，上次没结束的运行显示为 `interrupted`（带原因），可查看上次输出并「重跑」；重跑提示会带入上次输出、证据、纠正与审核意见。
+- **新路由** `GET/POST /api/dsh-bao/subtask`：仅 loopback；GET 查状态 / 列表，POST 只开放白名单动作 `start / status / output / correct / pause / rerun / review`（不开放自定义 `cwd`，明确拒绝 `accept`）。
+
 ## 配置（`cordis.patch.yml` 的 row config）
 
 | 键 | 默认 | 说明 |
@@ -131,6 +139,7 @@ plugin_manager set_plugin target=include:bao enabled=true
 | `digestEnabled` | `true` | 是否每天定时推每日简报 |
 | `digestTime` | `08:30` | 每日简报推送时刻（本地时间 HH:MM） |
 | `notifyOnDone` | `true` | 卡完成时是否推一条完成播报 |
+| `notifyOnSubtask` | `true` | 子任务通过审核 / 需修改 / 失败 / 超时 / 待审核时是否推 IM |
 | `wecomBotId` | `空` | 企微智能机器人「长连接」BotID |
 | `wecomBotSecret` | `空` | 企微智能机器人「长连接」Secret（与 URL 回调的 Token/AESKey 不是同一套） |
 | `wecomAllowUsers` | `空` | 允许下指令的企微 userid，逗号分隔；空=不限制 |
@@ -160,19 +169,20 @@ plugin_manager set_plugin target=include:bao enabled=true
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/dsh-bao/triage?project=<名称或 id>` | 分诊结果 |
+| GET | `/api/dsh-bao/triage?project=<名称或 id>` | 分诊结果（含 `subtasks` 子任务列表） |
 | POST | `/api/dsh-bao/intake` | `{request, project?, title?, acceptance?}` 建卡 |
 | GET | `/api/dsh-bao/task?id=<卡 id 或卡号>` | 单卡 + 最近一条需求翻译稿 |
 | POST | `/api/dsh-bao/action` | `{id, action:'status', status}` 或 `{id, action:'comment', text}` |
 | GET | `/api/dsh-bao/selfcheck` | 自审查结果 |
 | GET | `/api/dsh-bao/health` | 插件与看板连通状态 |
 | POST | `/api/dsh-bao/notify-test` | 发一条测试 IM 通知 |
+| GET/POST | `/api/dsh-bao/subtask` | GET 查子任务状态 / 列表；POST `{action, runId/task, ...}` 白名单动作（暂停 / 纠正 / 重跑 / 审核 / 启动），拒绝 `accept` |
 
 非 loopback 请求一律 403。写操作只有：建卡、改状态、加评论、发通知。
 
 ## 数据与降级
 
-- 分诊快照落盘：`~/.dsh/storages/dsh-bao/triage.json`；IM 去重键：`~/.dsh/storages/dsh-bao/notified.json`。
+- 分诊快照落盘：`~/.dsh/storages/dsh-bao/triage.json`；IM 去重键：`~/.dsh/storages/dsh-bao/notified.json`；子任务运行快照：`~/.dsh/storages/dsh-bao/subtasks.json`（重启后未结束的运行标 `interrupted`，可重跑）。
 - 看板不可用：工具与面板返回错误并保留上次快照；不会阻塞会话。
 - `dispatchEnabled=false`（默认）时，交办只建卡不自动执行；执行与否以看板为准。
 
