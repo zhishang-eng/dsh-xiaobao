@@ -55,7 +55,7 @@ test('apply() 在 mock ctx 上可装配、可清理', () => {
   apply(mock.ctx, { apiBase: 'http://127.0.0.1:9', pollMinutes: 60 })
 
   const toolNames = mock.tools.map((tool) => tool.name).sort()
-  assert.deepEqual(toolNames, ['bao_digest', 'bao_intake', 'bao_selfcheck', 'bao_triage'])
+  assert.deepEqual(toolNames, ['bao_digest', 'bao_intake', 'bao_selfcheck', 'bao_subtask', 'bao_triage'])
   for (const tool of mock.tools) {
     assert.equal(typeof tool.execute, 'function')
     assert.equal(typeof tool.description, 'string')
@@ -66,6 +66,7 @@ test('apply() 在 mock ctx 上可装配、可清理', () => {
   assert.ok(mock.sections[0].text.includes('bao_triage'))
   assert.ok(mock.sections[0].text.includes('bao_intake'))
   assert.ok(mock.sections[0].text.includes('bao_digest'))
+  assert.ok(mock.sections[0].text.includes('bao_subtask'))
 
   assert.equal(mock.routes.length, 9)
   const paths = mock.routes.map((route) => route.path)

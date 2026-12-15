@@ -87,12 +87,12 @@ plugin_manager set_plugin target=include:bao enabled=true
 
 | | 标准模式 | 小宝模式 |
 |---|---|---|
-| 分诊 / 交办工具 | `bao_triage` / `bao_intake` / `bao_selfcheck` | 同左（宿主注册，两种模式都在） |
+| 分诊 / 交办 / 子任务监管工具 | `bao_triage` / `bao_intake` / `bao_selfcheck` / `bao_subtask` | 同左（宿主注册，两种模式都在） |
 | 编码工具（bash / pwsh / edit / grep…） | 有 | 无 |
 | 文件 | 读写 | 只读 `read` |
-| 角色 | 编码 agent | 注意力助理：先给结论，再给证据 |
+| 角色 | 编码 agent | 注意力助理：先给结论，再给证据；要落地实现就按卡起标准模式子任务并监管 |
 
-用法：开会话时选「小宝」，它就只做分诊、交办、深化和汇报，不会写着写着去改代码；要落地实现时切回标准模式，把卡号丢进去。
+用法：开会话时选「小宝」，它就只做分诊、交办、深化、汇报和监管；自己仍然不改代码，要落地实现时用 `bao_subtask` 按卡启动「标准模式（可写）」子任务并监管，或者切回标准模式把卡号丢进去。
 
 > preset 由本 bundle 的 `cordis.patch.yml` 第二个 `- insert:` 块声明。改完执行 `plugin_manager set_plugin target=include:preset-bao enabled=false` 再 `enabled=true` 生效。
 
@@ -106,6 +106,16 @@ plugin_manager set_plugin target=include:bao enabled=true
   - 预设尚未注册（典型：刚升级/刚装插件还没重启 DSH）时返回 503 并提示重启，不会建半截会话。
   - `bao_selfcheck` 新增 `preset` 项：能一眼看出「小宝」模式有没有注册；没有 `agentPresets` 服务的宿主（CLI/headless）只算提示不判失败。
   - 会话 `cwd` 默认主目录，可在请求体里传 `cwd` 覆盖。
+
+## v0.8 增量（2026-12-15）：标准模式子任务监管（`bao_subtask`）
+
+- **按卡启动**：`lib/subtask.mjs` + `bao_subtask` 工具。`action=start` 传卡号 `task`（可选 `cwd` / `timeoutMinutes` / `mode=standard`），宿主用 `ctx.agents.create` 真开一个「标准模式（可写）」执行会话，不是小宝自己写代码。启动即把卡置为 `in_progress`，记录 `runId / attempt / sessionId / cwd / timeout`。
+- **监管**：`action=status` 看状态 / 时长 / 尝试次数；`action=output` 看最近输出与工具调用；`action=correct` 追加纠正评论并实时 steer 执行中的会话；`action=pause` 取消当前回合并回写暂停评论；`action=rerun` 新建一次尝试，把上次结果 / 证据 / 纠正 / 审核意见带入重跑提示。
+- **结束回写**：子任务结束（完成 / 失败 / 超时 / 取消）自动把结果与证据（汇报文本、改动文件、执行的命令与退出码、工具错误）写进卡片评论；完成时卡进 `in_review`。
+- **超时**：到时限自动 cancel 会话、标 `timed_out` 并回写带证据的超时评论，卡留 `in_progress` 等 `correct` / `rerun`。
+- **审核闭环**：默认完成后自动起一个独立审核会话（`reviewPreset=bao`，只读文件）读卡与证据，只认明确的 `REVIEW: PASS` / `REVIEW: CHANGES`；PASS 才把卡推进 `done`，CHANGES 退回 `in_progress` 并把审核意见喂给下一次 `rerun`。审核超时或无明确结论 → `review_error`，绝不自动通过，可手动 `action=review` 重审。
+- **授权验收**：只有用户明确说「你来验收 / 授权你验收」时，才可用 `action=accept` 并传 `authorizedByUser=true` + `authorization`（用户原话）；否则拒绝。执行者与小宝都不能自己开单自己判通过。
+- **配置**：`subtaskAutoReview`（默认 `true`）、`reviewPreset`（默认 `bao`）、`subtaskReviewTimeoutMinutes`（默认 `15`）。
 
 ## 配置（`cordis.patch.yml` 的 row config）
 
@@ -125,6 +135,9 @@ plugin_manager set_plugin target=include:bao enabled=true
 | `wecomBotSecret` | `空` | 企微智能机器人「长连接」Secret（与 URL 回调的 Token/AESKey 不是同一套） |
 | `wecomAllowUsers` | `空` | 允许下指令的企微 userid，逗号分隔；空=不限制 |
 | `wecomUrl` | `空` | 覆盖长连接地址，默认官方地址，一般不用填 |
+| `subtaskAutoReview` | `true` | 子任务完成后是否自动起独立审核会话 |
+| `reviewPreset` | `bao` | 独立审核会话使用的 agent preset |
+| `subtaskReviewTimeoutMinutes` | `15` | 独立审核会话的超时分钟数 |
 
 ## 企业微信指令（v0.4）
 
@@ -139,6 +152,7 @@ plugin_manager set_plugin target=include:bao enabled=true
 - **`bao_triage`**：返回全局（或单项目）分诊：`counts / focus / todos / attention / byProject / risks`。用户问「先做哪个 / 有什么等我 / 有没有卡住」时用。
 - **`bao_intake`**：把一句话交办变成任务卡。参数 `request`（必填，用户原话）、`project`、`title`、`acceptance`；同项目同名未完成卡不会重复创建。
 - **`bao_selfcheck`**：自审查。返回 `ok / version / checks[] / counts`，其中 `im` 为 warn 不算失败。
+- **`bao_subtask`**：按卡启动并监管「标准模式（可写）」子任务。`action` 可选 `start / status / output / correct / pause / rerun / review / accept`；参数 `task`（卡号）、`runId`、`cwd`、`timeoutMinutes`、`timeoutSeconds`、`mode=standard`、`prompt`、`text`、`note`、`reason`、`autoReview`、`tail`、`authorizedByUser`、`authorization`。详见下方 v0.8 说明。
 
 系统提示段（order 207）约定：交办先确认项目与验收再建卡；汇报用「卡号 + 一句话标题 + 卡了多久」；一次只抛一个待决定问题；被问「小宝还准不准」时先跑 `bao_selfcheck`。
 
