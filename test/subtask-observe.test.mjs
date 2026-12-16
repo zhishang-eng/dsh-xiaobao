@@ -63,7 +63,11 @@ function makeEnv(overrides = {}) {
       async mount(agentCtx, id) { log.mounted.push(id) },
     },
     sessions: {
-      get(id) { return { events: eventsBySession.get(id) ?? [] } },
+      // 贴近真实宿主：Session 只暴露 snapshotEvents()，没有 `.events` 字段。
+      get(id) {
+        if (!eventsBySession.has(id)) return undefined
+        return { snapshotEvents() { return eventsBySession.get(id).slice() } }
+      },
     },
   }
   const mock = mockCtx(services)

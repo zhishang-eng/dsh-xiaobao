@@ -49,6 +49,10 @@ test('isWaitingUser 识别标签与标题', () => {
 test('isRunning 识别 in_progress 与运行标签', () => {
   assert.equal(isRunning(task({ status: 'in_progress' })), true)
   assert.equal(isRunning(task({ labels: ['worker:running'] })), true)
+  assert.equal(isRunning(task({ labels: ['intake:running'] })), true)
+  // 真实看板里没有 dispatch:running；dispatch:ready 只是待领取，不等于正在跑。
+  assert.equal(isRunning(task({ labels: ['dispatch:ready'] })), false)
+  assert.equal(isRunning(task({ labels: ['dispatch:running'] })), false)
   assert.equal(isRunning(task({ status: 'todo' })), false)
 })
 

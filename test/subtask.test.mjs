@@ -22,15 +22,23 @@ function mockCtx(services) {
   const sections = []
   const routes = []
   const disposers = []
+  const listeners = new Map()
   return {
     tools,
     sections,
     routes,
     disposers,
+    emit(name, ...args) { for (const fn of listeners.get(name) ?? []) fn(...args) },
     ctx: {
       tools: { register(tool) { tools.push(tool); return () => {} } },
       systemPrompt: { section(section) { sections.push(section); return () => {} } },
       webServer: { register(route) { routes.push(route); return () => {} } },
+      on(name, fn) {
+        const list = listeners.get(name) ?? []
+        list.push(fn)
+        listeners.set(name, list)
+        return () => { listeners.set(name, (listeners.get(name) ?? []).filter((item) => item !== fn)) }
+      },
       effect(factory) {
         const dispose = factory()
         disposers.push(typeof dispose === 'function' ? dispose : () => {})
@@ -65,7 +73,11 @@ function makeEnv(overrides = {}) {
       async mount(agentCtx, id) { log.mounted.push(id) },
     },
     sessions: {
-      get(id) { return { events: eventsBySession.get(id) ?? [] } },
+      // 贴近真实宿主：Session 只暴露 snapshotEvents()，没有 `.events` 字段。
+      get(id) {
+        if (!eventsBySession.has(id)) return undefined
+        return { snapshotEvents() { return eventsBySession.get(id).slice() } }
+      },
     },
   }
   const mock = mockCtx(services)
@@ -79,6 +91,7 @@ function makeEnv(overrides = {}) {
     services,
     eventsBySession,
     exec: (args) => tool.execute(args),
+    emit: mock.emit,
     send: (sessionId, ...events) => { eventsBySession.get(sessionId).push(...events) },
     cleanup: async () => { for (const dispose of mock.disposers) await dispose() },
   }
@@ -504,7 +517,7 @@ test('启动互斥：卡片已 in_progress 或带运行中标签时小宝不重�
   try {
     const inProgress = await seedTask({ title: '外部正在跑的卡', status: 'in_progress' })
     await assert.rejects(() => env.exec({ action: 'start', task: inProgress.identifier, cwd: SANDBOX }), /已经是 in_progress/)
-    const dispatched = await seedTask({ title: '看板已派单的卡', labels: ['dispatch:running'] })
+  const dispatched = await seedTask({ title: '看板已派单的卡', labels: ['worker:running'] })
     await assert.rejects(() => env.exec({ action: 'start', task: dispatched.identifier, cwd: SANDBOX }), /运行中标签/)
     assert.equal(env.log.created.length, 0, '被外部占用的卡不应再起第二个 worker 会话')
     const fresh = await seedTask({ title: '干净的待办卡' })
@@ -529,6 +542,29 @@ test('parseReviewVerdict：只认最后一行独立的 REVIEW: PASS / CHANGES，
   assert.equal(parseReviewVerdict('看起来没问题，可以合并'), null)
   assert.equal(parseReviewVerdict('不能给 REVIEW: PASSED 这种写法'), null)
   assert.equal(parseReviewVerdict(''), null)
+})
+
+test('会话事件按 snapshotEvents() 读取；会话从 sessions 服务移除后仍可由 session/event 缓冲收尾', async () => {
+  const env = makeEnv()
+  try {
+    const task = await seedTask({ title: '靠事件缓冲收尾的卡' })
+    const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: false })
+    const workerSession = started.run.sessionId
+    assert.equal(started.run.status, 'running')
+
+    // 模拟真实宿主：事件只经 session/event 发出，Session 从 sessions 服务里查不到（或快照尚未包含）。
+    env.emit('session/event', { id: workerSession }, assistant([textBlock('事件缓冲里的最终汇报')]))
+    env.emit('session/event', { id: workerSession }, turnEnd('completed'))
+
+    await waitFor(async () => (await env.exec({ action: 'status', runId: started.run.runId })).run.status === 'awaiting_review', { label: '由事件缓冲触发收尾' })
+    const out = await env.exec({ action: 'output', task: task.identifier })
+    assert.match(out.output, /事件缓冲里的最终汇报/)
+    const bodies = (await createLocalBackend().getComments(task.id)).map((comment) => comment.body).join('\n')
+    assert.match(bodies, /事件缓冲里的最终汇报/)
+    assert.equal((await createLocalBackend().getTask(task.id)).status, 'in_review')
+  } finally {
+    await env.cleanup()
+  }
 })
 
 test.after(() => {

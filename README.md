@@ -65,7 +65,7 @@
 
 本仓库已是一个 DSH bundle。先取得插件目录，二选一：
 
-- 下载 [v0.10.1 Release 附件 dsh-xiaobao-0.10.1.tgz](https://github.com/zhishang-eng/dsh-xiaobao/releases/download/v0.10.1/dsh-xiaobao-0.10.1.tgz)，解压到任意目录；
+- 下载 [v0.10.2 Release 附件 dsh-xiaobao-0.10.2.tgz](https://github.com/zhishang-eng/dsh-xiaobao/releases/download/v0.10.2/dsh-xiaobao-0.10.2.tgz)，解压到任意目录；
 - 或 `git clone https://github.com/zhishang-eng/dsh-xiaobao.git`。
 
 再以本机 link 方式装：
@@ -138,11 +138,18 @@ plugin_manager set_plugin target=include:bao enabled=true
 
 ## v0.10.1 增量（2026-12-15）：评审整改
 
-- **派单互斥**：`bao_subtask` 的 `start` 在卡片已是 `in_progress` 或带运行中标签（`intake:running` / `dispatch:running` / `worker:running`）时拒绝启动，提示等外部 worker 结束或先清运行标签；`rerun` 也拒绝带运行中标签的卡（暂停后的自家卡可重跑）。避免小宝与看板 orchestrator 同卡双写。
+- **派单互斥**：`bao_subtask` 的 `start` 在卡片已是 `in_progress` 或带运行中标签（`intake:running` / `worker:running`）时拒绝启动，提示等外部 worker 结束或先清运行标签；`rerun` 也拒绝带运行中标签的卡（暂停后的自家卡可重跑）。避免小宝与看板 orchestrator 同卡双写。（`dispatch:ready` 是待领取，不算运行中。）
 - **审核结论只认最后一行**：`parseReviewVerdict` 取审核输出的最后一个非空行（容忍列表符/加粗/反引号/句末标点），严格匹配 `REVIEW: PASS` 或 `REVIEW: CHANGES`；正文引用执行者原文里的旧结论不再误判，无明确末行结论一律 `review_error`。
 - **符号链接越界封堵**：`readCandidateFiles` 在 `resolve` 前缀检查后再 `realpath` 复核，候选路径通过符号链接/目录联接逃出工作区会被跳过。
 - **模块拆分**：`lib/subtask.mjs` 只留状态机；纯函数/提示词/渲染移到 `lib/subtask-render.mjs`，落盘移到 `lib/subtask-store.mjs`（导出面不变）。
 - **CI**：`.github/workflows/verify.yml` 在 push/PR 时跑 `node verify.mjs`。
+
+## v0.10.2 增量（2026-12-16）：真机会话事件通道修复
+
+- **修复子任务永不收尾（P0）**：真实宿主的 `Session` 没有 `.events` 字段，会话日志要经 `snapshotEvents()` 同步读取（`readEvents()` 是异步版本）。`lib/subtask.mjs` 的 `getEvents` 与 `lib/index.mjs` 的 `waitReportTurn` 原先读 `session.events`，真实环境下恒为空数组——执行会话结束时状态机看不到 `turn/end`，不会回写结果、也不会触发独立审核，面板/`status` 停在 `running`。现改走 `snapshotEvents()` 并保留本进程 `session/event` 缓冲，覆盖会话从 sessions 服务移除后的收尾时间窗；`inject` 补上 `sessions`。测试替身同步改成只暴露 `snapshotEvents()`，防回归。
+- **派单互斥标签对齐真实看板**：看板/orchestrator 的运行中标签只有 `intake:running` 与 `worker:running`；`dispatch:ready` 是待领取、不算运行中。移除并不存在的 `dispatch:running`（代码、测试、文档同步）。
+- **面板计数补全**：「子任务」标题始终显示条数（含暂停 / 超时 / 出错等待关注记录，原先进度计数为 0 时数字消失），「此刻该管的事」标题也显示条数。
+- **审核限制写明**：默认审核预设 `bao` 只读、没有 shell，不能独立复跑验收命令；审核提示要求它核对工作目录文件与会话证据，关键验收只能靠执行命令确认而证据不足时必须给 `REVIEW: CHANGES`，不得臆断通过。
 
 ## 配置（`cordis.patch.yml` 的 row config）
 
@@ -213,6 +220,7 @@ plugin_manager set_plugin target=include:bao enabled=true
 
 - 不做第二套任务库或翻译器；看板仍是任务状态的事实源。小宝能按卡启动标准模式子任务（`bao_subtask` / 面板「派小宝干」），但卡片已被外部 worker 占用时拒绝重复派单；交付进入 done 必须经独立审核会话判定 PASS 或用户明确授权验收。
 - **深化**：`deepenMode=rules` 时仍是「本地规则稿」，候选文件靠同义词启发式；`deepenMode=auto`（默认）会由模型读最多 3 个候选文件节选补全六段稿，但上限严格——不是 agent 级仓库调研，真正的仓库调研仍由 C 类 gate 的会话完成。模型不可用/超时/输出不合规时回落规则稿，建卡不受影响。
+- **独立审核不是自动化测试**：审核会话默认用只读 `bao` 预设，没有 shell，只能读工作目录文件、卡片、执行者汇报与会话提取的证据（命令、输出摘要），不能亲自复跑验收命令或确认测试现场。PASS 表示可读证据与产物足以支持验收；证据不足时审核提示要求给 `REVIEW: CHANGES`。若需要「亲自跑命令」的验收，目前仍需人来做或等后续专用只读执行预设。
 - **自动选项目按宿主进程 cwd 匹配**：DSH 宿主 cwd 不是会话工作区时（例如桌面版），`auto` 会回退到「全局」；面板下拉可显式选项目，agent 工具可显式传 `project`。
 - 面板依赖 DSH 侧边栏/中间列 DOM；结构大改时入口可能暂时消失，自愈观察器会重挂，但工具与路由不受影响。
 - 不做移动端；群机器人 webhook 只做单向摘要推送（待拍板/卡住/完成播报/子任务状态变化），双向指令走企微智能机器人长连接（v0.4）。
@@ -245,7 +253,7 @@ node --test test/board.test.mjs test/triage.test.mjs
 
 分诊逻辑在 `lib/triage.mjs`（纯函数，可注入 now/activity），HTTP 在 `lib/board.mjs`，宿主装配在 `lib/index.mjs`，面板在 `lib/client.js`；子任务状态机在 `lib/subtask.mjs`（纯函数渲染在 `lib/subtask-render.mjs`，落盘在 `lib/subtask-store.mjs`）。
 
-测试覆盖：等待/该做/阻塞/开工分诊与排序、活动判龄、WIP 超限与项目空转、`resolveProject`（显式/模糊/工作区回退）、标题推导、建卡描述模板、同名去重、`deepen` 关键词/候选文件/风险词/六段稿/验收降级、模型深化（选模型、限读文件/realpath、JSON 容错、C 类不降级、超时/报错回落规则稿）、子任务监管/审核/持久化/通知/派单互斥与 HTTP 路由（共 88 例）。
+测试覆盖：等待/该做/阻塞/开工分诊与排序、活动判龄、WIP 超限与项目空转、`resolveProject`（显式/模糊/工作区回退）、标题推导、建卡描述模板、同名去重、`deepen` 关键词/候选文件/风险词/六段稿/验收降级、模型深化（选模型、限读文件/realpath、JSON 容错、C 类不降级、超时/报错回落规则稿）、子任务监管/审核/持久化/通知/派单互斥与 HTTP 路由（共 89 例，含 `snapshotEvents()` 与 `session/event` 缓冲收尾回归）。
 
 ## 实测记录（2026-12-14）
 
@@ -255,6 +263,7 @@ node --test test/board.test.mjs test/triage.test.mjs
 - 同步深化：`bao_intake` 建卡后 0.03 秒写入六段稿（查询系统实跑：报价页请求 → `web/equip_quote.html` 等 3 个候选；图纸请求 → `api/routers/drawings.py`、`web/drawings.html`）；C 类（如「清理图纸日志」）自动标人审。
 - 交办：面板建卡 `LOCAL-21`（自测样例），保留原话+验收，需求翻译官接单（lane:A）；2 分钟内无译稿，显示「需求翻译中…」。测试卡已取消归档。
 - 路由：`/api/dsh-bao/*` 需要页面同源 cookie，命令行直连当时 Web 端口 55301 会 401（端口以实际 GUI 为准），属正常鉴权；非 loopback 一律 403。
+- **2026-12-16 诚实补充**：上段只覆盖 v0.2 当天实测过的项。v0.8–v0.10.1 的子任务闭环（启动/收尾/独立审核/重跑/IM/持久化）只在假 `agents`/`sessions` 的单元测试里验证过；单元测试替身带了 `.events` 数组，掩盖了真实宿主没有该字段的问题（v0.10.2 修复）。v0.10.2 已修正事件通道并补回归，但截至本段写下时**尚未在真机会话里做端到端实跑**（start → 收尾评论 → 独立审核 → 卡 done）；做完并记录前，不把 v0.8+ 子任务当成真机验收通过。
 
 ## 编码守卫（2026-12-14）
 

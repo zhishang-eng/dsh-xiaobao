@@ -99,7 +99,7 @@ test('report-session：走 agents.create + mount(bao) + followup，并返回 ses
     agentDefaultModel: {
       currentSelection() { return { provider: 'deepseek-official', model: 'deepseek-v4', reasoningEffort: 'medium' } },
     },
-    sessions: { get() { return { events: [{ type: 'turn/end' }] } } },
+    sessions: { get() { return { snapshotEvents() { return [{ type: 'turn/end' }] } } } },
   }
   const mock = mockCtx(services)
   apply(mock.ctx, { apiBase: 'http://127.0.0.1:9', pollMinutes: 60 })
