@@ -1,5 +1,7 @@
 # 小宝（dsh-xiaobao）
 
+[![GitHub Release downloads](https://img.shields.io/github/downloads/zhishang-eng/dsh-xiaobao/total?style=flat-square)](https://github.com/zhishang-eng/dsh-xiaobao/releases)
+
 > 装在 DSH 里的注意力收敛型助理：把「多个项目 + 一堆任务」收敛成**一次只做一个决定**。
 
 源码与发布：[zhishang-eng/dsh-xiaobao](https://github.com/zhishang-eng/dsh-xiaobao)（MIT 许可）。npm 暂未上架，请用 Release 附件或源码安装。
