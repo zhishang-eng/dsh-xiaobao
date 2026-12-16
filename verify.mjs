@@ -146,7 +146,7 @@ function textFile(file) {
 
 // 7. 入口文件 ------------------------------------------------------------
 {
-  const required = ['lib/index.mjs', 'lib/client.js', 'lib/board.mjs', 'lib/triage.mjs', 'lib/deepen.mjs', 'lib/deepen-ai.mjs', 'lib/subtask.mjs', 'lib/subtask-render.mjs', 'lib/subtask-store.mjs', 'lib/scan.mjs', 'lib/wecom.mjs', 'cordis.patch.yml', 'package.json']
+  const required = ['lib/index.mjs', 'lib/client.js', 'lib/board.mjs', 'lib/triage.mjs', 'lib/deepen.mjs', 'lib/deepen-ai.mjs', 'lib/subtask.mjs', 'lib/subtask-render.mjs', 'lib/subtask-store.mjs', 'lib/timeline-reports.mjs', 'lib/scan.mjs', 'lib/wecom.mjs', 'cordis.patch.yml', 'package.json']
   const missing = required.filter((file) => {
     try {
       return !statSync(path.join(root, file)).isFile()

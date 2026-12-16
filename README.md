@@ -16,6 +16,7 @@
 4. **一句话交办 + 同步深化**：面板或会话里一句话落成任务卡，保留原话、自动选项目、同名去重；建卡后 **立刻深化**成六段稿（目标/现状/改动范围/涉及文件/验收/验证/风险）写回评论——`deepenMode=auto`（默认）让模型读少量候选文件补全，超时/报错/不合规自动回落本地规则稿；C 类高风险仍交给看板需求翻译 gate 复核。
 5. **自审查 + IM 摘要**：`bao_selfcheck` 检查数据新鲜度、计数一致性、blocked 是否有解释、IM 是否配置；新出现的待拍板/卡住项可推飞书或企业微信。
 6. **子任务监管**：`bao_subtask` 按卡起一个「标准模式（可写）」子任务执行并监管（暂停 / 纠正 / 重跑 / 独立审核）；交付须独立审核 PASS 或用户明确授权验收。
+7. **会话时间线报告**：`bao_report` 把会话里有界摘录的最新进展压成一份落盘小结（最新进展 / 工具活动与报错 / 下一步），换会话或重启后仍能回答「刚才做到哪」；模型可选补写，不可用时自动回落规则稿。
 
 ## v0.3 增量（2026-12-14）：同步深化
 
@@ -65,7 +66,7 @@
 
 本仓库已是一个 DSH bundle。先取得插件目录，二选一：
 
-- 下载 [v0.10.2 Release 附件 dsh-xiaobao-0.10.2.tgz](https://github.com/zhishang-eng/dsh-xiaobao/releases/download/v0.10.2/dsh-xiaobao-0.10.2.tgz)，解压到任意目录；
+- 下载 [v0.10.2 Release 附件 dsh-xiaobao-0.10.2.tgz](https://github.com/zhishang-eng/dsh-xiaobao/releases/download/v0.10.2/dsh-xiaobao-0.10.2.tgz)，解压到任意目录（v0.11.0 尚未发布附件，尝鲜请直接 clone 仓库）；
 - 或 `git clone https://github.com/zhishang-eng/dsh-xiaobao.git`。
 
 再以本机 link 方式装：
@@ -151,6 +152,15 @@ plugin_manager set_plugin target=include:bao enabled=true
 - **面板计数补全**：「子任务」标题始终显示条数（含暂停 / 超时 / 出错等待关注记录，原先进度计数为 0 时数字消失），「此刻该管的事」标题也显示条数。
 - **审核限制写明**：默认审核预设 `bao` 只读、没有 shell，不能独立复跑验收命令；审核提示要求它核对工作目录文件与会话证据，关键验收只能靠执行命令确认而证据不足时必须给 `REVIEW: CHANGES`，不得臆断通过。
 
+## v0.11.0 增量（2026-12-16）：会话时间线进展报告（`bao_report`）
+
+- **解决什么**：`lib/timeline-reports.mjs` 监听宿主 `session/event`，为本进程见过的会话保留有界事件缓冲（最多 30 个会话 / 每会话 600 条），按会话游标只总结新增事件；也可在手动生成时通过 `sessions.get(id).snapshotEvents()` 读取会话日志。它只读、不建独立会话、不占任务卡、不依赖任务看板。
+- **有界摘录**：规则摘录只看最近 400 个事件，最多保留 8 段助手文本（每段截到 1200 字）、工具名计数、最近工具报错与回合结束状态；不保留工具参数与完整工具输出，文本在落盘前抹掉常见凭据形态。摘录被截断或会话重建导致事件数小于游标时，游标归零避免漏报。
+- **报告内容**：`最新进展 / 此前进展 / 工具活动 / 遇到问题 / 回合状态 / 下一步`，由 `buildRuleReport` 先生成确定性规则稿；标题取会话名（无则短 id），并保留工作目录。报告落盘在 `~/.dsh/storages/dsh-bao/timeline-reports.json`（原子写，最多保留 100 份），重启后可查。
+- **模型摘要（可选）**：`timelineReportMode=auto`（默认）且配置/宿主默认模型可用时，把有界摘录交给 `llm.stream` 生成更自然的 JSON 摘要；`rules` 只用本地规则稿。模型不可用、超时（`timelineReportTimeoutSeconds`，默认 25 秒）、报错、输出不合规或缺少非空 `summary/progress` 一律回落规则稿，并在报告与面板显示原因；模型不能编造不存在的结论，输出会再次截断与去凭据。
+- **增量与防重复**：同一会话没有新进展时 `generate` 返回 `created:false` 并保留上一份报告；`force:true` 会用最近窗口强制重做一份。同一会话并发生成只跑一次，后到请求返回「正在生成」。
+- **自动与手动**：`timelineReportsEnabled`（默认开）启动定时巡检（默认每 60 秒查看，阈值 `timelineMinNewEvents=8` 且冷却 `timelineReportMinutes=30` 分钟）；面板新开「会话时间线」区，可看最近报告、有新进展的会话与来源（模型/规则），并手动「总结最近活跃会话 / 总结这个会话」；`bao_report` 工具支持 `action=generate/list/latest`，路由 `GET/POST /api/dsh-bao/timeline-reports` 同源可见（仅 loopback，写方法只开放 `generate/latest`）。
+
 ## 配置（`cordis.patch.yml` 的 row config）
 
 | 键 | 默认 | 说明 |
@@ -177,6 +187,16 @@ plugin_manager set_plugin target=include:bao enabled=true
 | `deepenProvider` | `空` | 深化用模型提供方；空则跟随宿主默认模型 |
 | `deepenModel` | `空` | 深化用模型；空则跟随宿主默认模型 |
 | `deepenTimeoutSeconds` | `45` | 模型深化超时（秒），超时回落规则稿 |
+| `timelineReportsEnabled` | `true` | 是否启用会话时间线报告定时巡检 |
+| `timelineReportAuto` | `true` | 是否允许定时自动总结；`false` 只保留手动/工具生成 |
+| `timelineReportMode` | `auto` | `auto`=模型可用时补摘要，失败回落规则稿；`rules`=只用规则稿 |
+| `timelineReportProvider` | `空` | 时间线摘要用模型提供方；空则跟随宿主默认模型 |
+| `timelineReportModel` | `空` | 时间线摘要用模型；空则跟随宿主默认模型 |
+| `timelineReportMinutes` | `30` | 同一会话自动总结的最短间隔（分钟） |
+| `timelineMinNewEvents` | `8` | 自动总结所需的最少新增事件数 |
+| `timelineReportCheckSeconds` | `60` | 巡检间隔（秒，范围 5–3600） |
+| `timelineReportTimeoutSeconds` | `25` | 模型摘要超时（秒，范围 3–120），超时回落规则稿 |
+| `timelineMaxReports` | `100` | 最多保留的报告份数（范围 1–500） |
 
 ## 企业微信指令（v0.4）
 
@@ -192,6 +212,7 @@ plugin_manager set_plugin target=include:bao enabled=true
 - **`bao_intake`**：把一句话交办变成任务卡。参数 `request`（必填，用户原话）、`project`、`title`、`acceptance`；同项目同名未完成卡不会重复创建。
 - **`bao_selfcheck`**：自审查。返回 `ok / version / checks[] / counts`，其中 `im` 为 warn 不算失败。
 - **`bao_subtask`**：按卡启动并监管「标准模式（可写）」子任务。`action` 可选 `start / status / output / correct / pause / rerun / review / accept`；参数 `task`（卡号）、`runId`、`cwd`、`timeoutMinutes`、`timeoutSeconds`、`mode=standard`、`prompt`、`text`、`note`、`reason`、`autoReview`、`tail`、`authorizedByUser`、`authorization`。详见上方 v0.8 / v0.10.1 说明。
+- **`bao_report`**：会话时间线报告。`action=generate`（默认，可选 `sessionId`、`force`）生成或返回最近报告；`action=list` 看最近报告与有新进展的会话（可选 `limit`）；`action=latest` 看最近一份（可按 `sessionId` 过滤）。模型失败不报错，回落规则摘要在文本中注明原因。
 
 系统提示段（order 207）约定：交办先确认项目与验收再建卡；汇报用「卡号 + 一句话标题 + 卡了多久」；一次只抛一个待决定问题；被问「小宝还准不准」时先跑 `bao_selfcheck`。
 
@@ -207,12 +228,13 @@ plugin_manager set_plugin target=include:bao enabled=true
 | GET | `/api/dsh-bao/health` | 插件与看板连通状态 |
 | POST | `/api/dsh-bao/notify-test` | 发一条测试 IM 通知 |
 | GET/POST | `/api/dsh-bao/subtask` | GET 查子任务状态 / 列表；POST `{action, runId/task, ...}` 白名单动作（暂停 / 纠正 / 重跑 / 审核 / 启动），拒绝 `accept` |
+| GET/POST | `/api/dsh-bao/timeline-reports` | GET `?limit&sessionId` 查报告与会话；POST `{action:'generate'|'latest', sessionId?, force?, limit?}` |
 
 非 loopback 请求一律 403。写操作包括：建卡、改状态、加评论、发通知，以及子任务的启动/暂停/纠正/重跑/审核与运行快照落盘。
 
 ## 数据与降级
 
-- 分诊快照落盘：`~/.dsh/storages/dsh-bao/triage.json`；IM 去重键：`~/.dsh/storages/dsh-bao/notified.json`；子任务运行快照：`~/.dsh/storages/dsh-bao/subtasks.json`（重启后未结束的运行标 `interrupted`，可重跑）。
+- 分诊快照落盘：`~/.dsh/storages/dsh-bao/triage.json`；IM 去重键：`~/.dsh/storages/dsh-bao/notified.json`；子任务运行快照：`~/.dsh/storages/dsh-bao/subtasks.json`（重启后未结束的运行标 `interrupted`，可重跑）；时间线报告：`~/.dsh/storages/dsh-bao/timeline-reports.json`（最多保留 100 份）。
 - 看板不可用：工具与面板返回错误并保留上次快照；不会阻塞会话。
 - `dispatchEnabled=false`（默认）时，交办只建卡不自动执行；看板侧执行依赖 `dispatchEnabled=true` 的 orchestrator。小宝自己的子任务走 `bao_subtask`（按卡启动标准模式会话），与看板 orchestrator 互斥：卡片已 in_progress 或带运行中标签时小宝拒绝派单。
 
@@ -221,6 +243,7 @@ plugin_manager set_plugin target=include:bao enabled=true
 - 不做第二套任务库或翻译器；看板仍是任务状态的事实源。小宝能按卡启动标准模式子任务（`bao_subtask` / 面板「派小宝干」），但卡片已被外部 worker 占用时拒绝重复派单；交付进入 done 必须经独立审核会话判定 PASS 或用户明确授权验收。
 - **深化**：`deepenMode=rules` 时仍是「本地规则稿」，候选文件靠同义词启发式；`deepenMode=auto`（默认）会由模型读最多 3 个候选文件节选补全六段稿，但上限严格——不是 agent 级仓库调研，真正的仓库调研仍由 C 类 gate 的会话完成。模型不可用/超时/输出不合规时回落规则稿，建卡不受影响。
 - **独立审核不是自动化测试**：审核会话默认用只读 `bao` 预设，没有 shell，只能读工作目录文件、卡片、执行者汇报与会话提取的证据（命令、输出摘要），不能亲自复跑验收命令或确认测试现场。PASS 表示可读证据与产物足以支持验收；证据不足时审核提示要求给 `REVIEW: CHANGES`。若需要「亲自跑命令」的验收，目前仍需人来做或等后续专用只读执行预设。
+- **时间线报告只覆盖本进程加载后见到的会话事件**：本进程 `session/event` 缓冲上限 30 个会话 × 600 条；重启后旧报告仍在，但历史事件需要宿主 `sessions` 服务仍能提供 `snapshotEvents()` 才能重新摘录。默认 `auto` 模型模式会把有界摘录发给所选模型（可能含助手文本与工作目录路径）；不想外发就设 `timelineReportMode: rules` 或指向本地 Ollama。报告是辅助回忆，不等于完整审计日志。
 - **自动选项目按宿主进程 cwd 匹配**：DSH 宿主 cwd 不是会话工作区时（例如桌面版），`auto` 会回退到「全局」；面板下拉可显式选项目，agent 工具可显式传 `project`。
 - 面板依赖 DSH 侧边栏/中间列 DOM；结构大改时入口可能暂时消失，自愈观察器会重挂，但工具与路由不受影响。
 - 不做移动端；群机器人 webhook 只做单向摘要推送（待拍板/卡住/完成播报/子任务状态变化），双向指令走企微智能机器人长连接（v0.4）。
@@ -253,7 +276,7 @@ node --test test/board.test.mjs test/triage.test.mjs
 
 分诊逻辑在 `lib/triage.mjs`（纯函数，可注入 now/activity），HTTP 在 `lib/board.mjs`，宿主装配在 `lib/index.mjs`，面板在 `lib/client.js`；子任务状态机在 `lib/subtask.mjs`（纯函数渲染在 `lib/subtask-render.mjs`，落盘在 `lib/subtask-store.mjs`）。
 
-测试覆盖：等待/该做/阻塞/开工分诊与排序、活动判龄、WIP 超限与项目空转、`resolveProject`（显式/模糊/工作区回退）、标题推导、建卡描述模板、同名去重、`deepen` 关键词/候选文件/风险词/六段稿/验收降级、模型深化（选模型、限读文件/realpath、JSON 容错、C 类不降级、超时/报错回落规则稿）、子任务监管/审核/持久化/通知/派单互斥与 HTTP 路由（共 89 例，含 `snapshotEvents()` 与 `session/event` 缓冲收尾回归）。
+测试覆盖：等待/该做/阻塞/开工分诊与排序、活动判龄、WIP 超限与项目空转、`resolveProject`（显式/模糊/工作区回退）、标题推导、建卡描述模板、同名去重、`deepen` 关键词/候选文件/风险词/六段稿/验收降级、模型深化（选模型、限读文件/realpath、JSON 容错、C 类不降级、超时/报错回落规则稿）、子任务监管/审核/持久化/通知/派单互斥与 HTTP 路由，以及时间线报告（有界摘录/凭据抹除/模型校验与回落/游标与重启/定时冷却/HTTP 与工具接入）（共 111 例，含 `snapshotEvents()` 与 `session/event` 缓冲收尾回归）。
 
 ## 实测记录（2026-12-14）
 

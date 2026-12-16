@@ -55,7 +55,7 @@ test('apply() 在 mock ctx 上可装配、可清理', () => {
   apply(mock.ctx, { apiBase: 'http://127.0.0.1:9', pollMinutes: 60 })
 
   const toolNames = mock.tools.map((tool) => tool.name).sort()
-  assert.deepEqual(toolNames, ['bao_digest', 'bao_intake', 'bao_selfcheck', 'bao_subtask', 'bao_triage'])
+  assert.deepEqual(toolNames, ['bao_digest', 'bao_intake', 'bao_report', 'bao_selfcheck', 'bao_subtask', 'bao_triage'])
   for (const tool of mock.tools) {
     assert.equal(typeof tool.execute, 'function')
     assert.equal(typeof tool.description, 'string')
@@ -67,12 +67,14 @@ test('apply() 在 mock ctx 上可装配、可清理', () => {
   assert.ok(mock.sections[0].text.includes('bao_intake'))
   assert.ok(mock.sections[0].text.includes('bao_digest'))
   assert.ok(mock.sections[0].text.includes('bao_subtask'))
+  assert.ok(mock.sections[0].text.includes('bao_report'))
 
-  assert.equal(mock.routes.length, 10)
+  assert.equal(mock.routes.length, 11)
   const paths = mock.routes.map((route) => route.path)
   assert.ok(paths.includes('/api/dsh-bao/digest'))
   assert.ok(paths.includes('/api/dsh-bao/report-session'))
   assert.ok(paths.includes('/api/dsh-bao/subtask'))
+  assert.ok(paths.includes('/api/dsh-bao/timeline-reports'))
   for (const route of mock.routes) {
     assert.ok(String(route.path).startsWith('/api/dsh-bao/'))
     assert.equal(typeof route.handler, 'function')
