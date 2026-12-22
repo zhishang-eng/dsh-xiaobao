@@ -30,8 +30,10 @@
 
 本仓库已是一个 DSH bundle。先取得插件目录，二选一：
 
-- 下载 [v0.10.2 Release 附件 dsh-xiaobao-0.10.2.tgz](https://github.com/zhishang-eng/dsh-xiaobao/releases/download/v0.10.2/dsh-xiaobao-0.10.2.tgz)，解压到任意目录（v0.11.x 尚未发布附件，尝鲜请直接 clone 仓库）；
+- 下载 [v0.23.0 Release 附件 dsh-xiaobao-0.23.0.tgz](https://github.com/zhishang-eng/dsh-xiaobao/releases/download/v0.23.0/dsh-xiaobao-0.23.0.tgz)，解压到任意目录；
 - 或 `git clone https://github.com/zhishang-eng/dsh-xiaobao.git`。
+
+发布附件只包含运行所需文件（`lib/`、`locale/`、`icon.svg`、`cordis.patch.yml`、`README.md`、`CHANGELOG.md`、`LICENSE`、`scripts/bao-backup.mjs`）；测试、出厂检验与发布脚本只保留在源码仓库中。
 
 再以本机 link 方式装：
 
@@ -48,6 +50,26 @@ plugin_manager set_plugin target=include:bao enabled=true
 ```
 
 装好后执行 `plugin_manager set_plugin target=include:bao enabled=false` 再 `enabled=true` 重载插件（或重启 DSH）使新工具、路由与 preset 生效；面板本身刷新页面即可。
+
+## 兼容性与发布（v0.23）
+
+### DSH 兼容矩阵
+
+| DSH 版本 | 状态 | 验证环境 | 依据 |
+|---|---|---|---|
+| `0.1.1-rc.2` | ✅ 已验证 | Windows / Node 22.23.1 / npm 10.9.8（2026-12-22） | `node verify.mjs` 全绿；`npm run release:tag` 从干净检出打包、解包注册冒烟与 SHA256 校验通过 |
+| `< 0.1.1-rc.2` | ❌ 不支持 | — | `engines.dsh` 下限 |
+| `>= 0.1.2`（含 0.1.2 预发布） | ⏳ 未验证，暂不支持 | — | `engines.dsh` 上限 `<0.1.2-0`；升级宿主后先跑完整 verify 与安装冒烟，再把新版本加入矩阵并放宽上限 |
+
+CI 在 Ubuntu 与 Windows、Node 22 上执行 `node verify.mjs` 与 `node scripts/release-check.mjs`（静态发布门禁），并另跑一次干净检出打包 + 解包注册/健康接口冒烟。真实 DSH CLI `0.1.1-rc.2` 的干净临时 profile 冒烟已在本机执行：`dsh plugin --profile web add <发布目录>/dsh-xiaobao-0.23.0.tgz` 成功安装并在 `dsh --profile web --dump-config` 的组合配置中出现 `bao` 与 `preset-bao` 两行。
+
+### 发布流程（维护者）
+
+1. 更新 `package.json` 版本、`lib/index.mjs` 的 `VERSION`、`README.md` 安装链接/版本记录与 `CHANGELOG.md`，然后运行 `node verify.mjs`。
+2. 提交并创建 tag：`git add -A && git commit -m "vX.Y.Z: ..." && git tag vX.Y.Z`。
+3. 运行 `npm run release:tag`：要求工作区干净且 tag 指向 HEAD；从该提交的干净 worktree 打包，产物写入 `dist/vX.Y.Z/dsh-xiaobao-X.Y.Z.tgz` 并生成 `SHA256SUMS.txt`；同时解包到临时目录做工具/路由注册与 `/api/dsh-bao/health` 冒烟。
+4. 把 tgz 与 `SHA256SUMS.txt` 作为 GitHub Release `vX.Y.Z` 的附件上传。
+5. 保留上一版本 tag 与 Release 附件用于回滚；升级宿主后先复跑矩阵，再修改 `engines.dsh` 上限。
 
 ## 后端矩阵（v0.5）
 
@@ -159,6 +181,7 @@ plugin_manager set_plugin target=include:bao enabled=true
 | POST | `/api/dsh-bao/action` | `{id, action:'status', status}`、`{id, action:'comment', text}`，或 `{id, action:'snooze', hours?, reason?}` / `{id, action:'unsnooze'}`（静音只影响分诊，不改卡） |
 | GET | `/api/dsh-bao/selfcheck` | 自审查结果 |
 | GET | `/api/dsh-bao/health` | 插件与看板连通状态；`version`、`storageOk`、`storage.components` 给出各组件的存储状态/最近备份时间 `lastBackupAt`/降级原因，`storage.lastBackupAt` 为最近一次成功备份时间 |
+| GET/POST | `/api/dsh-bao/storage` | GET 列出关键数据项的备份/损坏/恢复前快照/降级/写锁状态（不暴露本机路径与备份文件名）；POST 仅支持 `{action:'export'}` 写出备份包。导入、恢复备份与清理历史不允许在运行中的面板执行，请停用 DSH 后走 `scripts/bao-backup.mjs` |
 | POST | `/api/dsh-bao/notify-test` | 发一条测试 IM 通知 |
 | GET/POST | `/api/dsh-bao/subtask` | GET 查子任务状态 / 列表；POST `{action, runId/task, ...}` 白名单动作（暂停 / 删除记录 / 纠正 / 重跑 / 审核 / 启动），拒绝 `accept`；`delete` 只删非执行中的记录 |
 | GET/POST | `/api/dsh-bao/timeline-reports` | GET `?limit&sessionId` 查报告、会话与 `realtime` 状态；POST `{action:'generate'|'latest', ...}` 或 `{action:'realtime', enabled:boolean}` 切换实时跟进 |
@@ -170,7 +193,18 @@ plugin_manager set_plugin target=include:bao enabled=true
 ## 数据与降级
 
 - **统一存储层（v0.22）**：关键 JSON 数据（任务清单、静音、IM 去重、子任务运行记录与简报审批账本、时间线报告、知识库、失败续跑记录）统一经 `lib/json-store.mjs` 落盘：临时文件→fsync→原子 rename→目录同步，保留最多 5 份轮转备份；写入前后校验、同目录文件锁与内容指纹双重并发保护（多窗口/多实例后写者被拒，不覆盖先写者）。主文件损坏/截断/空/乱码时隔离为 `*.corrupt-<时间>`，自动从最近一份通过校验的备份恢复；无有效备份则进入 `degraded`（记录 `*.degraded` 标记，重载后仍保持），拒绝写入空库，`bao_selfcheck`、`/api/dsh-bao/health` 与面板明确告警。写失败（如磁盘满、只读）上抛错误并保留内存中的新数据，不静默丢数据。
-- **恢复与降级行为**：每次损坏后的隔离副本保留在同目录；备份文件名 `*.bak-<时间>-<随机>`，健康检查 `lastBackupAt` 显示最近成功备份时间。自动恢复会采用最近的有效备份（可能比损坏前的最后一次写入略旧）；要手工回滚，停掉插件后把选定的 `.bak-*` 复制回主文件路径再启动即可（主文件缺失时下次加载也会自动寻找有效备份）。处于 `degraded` 的 store 在有有效备份且重载后会自动恢复并解除标记。
+- **恢复与降级行为**：每次损坏后的隔离副本保留在同目录；备份文件名 `*.bak-<时间>-<随机>`，健康检查 `lastBackupAt` 显示最近成功备份时间。自动恢复会采用最近的有效备份（可能比损坏前的最后一次写入略旧）；要手工回滚，停掉插件后把选定的 `.bak-*` 复制回主文件路径再启动即可（主文件缺失时下次加载也会自动寻找有效备份）。处于 `degraded` 的 store 在有有效备份且重载后会自动恢复并解除标记。手工回滚可用 v0.23 的 `node scripts/bao-backup.mjs restore <数据项> --latest` 代替，它会保留恢复前现场并清除对应降级标记。
+- **数据工具箱（v0.23）**：面板「数据与备份」显示各关键数据的备份份数、隔离损坏文件、降级与写锁状态，可导出备份包到 `~/.dsh/storages/dsh-bao/exports/bao-export-<时间>.json`；备份包包含任务、知识库、审批账本等明文数据，**不包含** `secrets.json`、`wecom.log` 与可重建缓存 `triage.json`，请妥善保管不要提交到仓库。停用 DSH 后可在插件目录运行：
+
+  ```
+  node scripts/bao-backup.mjs list
+  node scripts/bao-backup.mjs export [--out <备份包.json>]
+  node scripts/bao-backup.mjs import <备份包.json>
+  node scripts/bao-backup.mjs restore <数据项> [备份文件名 | --latest]
+  node scripts/bao-backup.mjs cleanup [--keep <每类保留份数>] [--apply]
+  ```
+
+  数据项：`tasks, snoozes, digest, notified, subtasks, briefApprovals, knowledge, timeline, failureRecovery`。`import` 先整包校验（未知/重复项、坏 JSON 一律在写前拒绝），再保存导入前快照到 `pre-import/`，然后逐项原子写入，中途失败回滚已写入项；`restore` 只接受该数据项自己的 `.bak-*` 轮转备份（拒绝路径穿越与他项文件），恢复前把当前主文件留为 `<主文件>.pre-restore-*`；`cleanup` 默认只看不删，只清理超出每类保留份数的 `.corrupt-*`、`.pre-restore-*` 与 `pre-import/` 快照，**永不触碰主文件、`.bak-*`、`.degraded` 或知识/报告历史备份**。目标存在写锁时导入/恢复被拒绝；写操作会追加到 `storage-audit.jsonl`（不记数据正文）。导入/恢复完成后重启 DSH 或重载插件再查看。旧版本残留的手工 `.bak-*` 文件仍可继续用 `list` 查看、用 `restore` 恢复。
 - 分诊快照落盘：`~/.dsh/storages/dsh-bao/triage.json`；等待项静音：`~/.dsh/storages/dsh-bao/snoozes.json`（只存 taskId → until / reason，不改任务卡，加载时丢弃已过期记录）；IM 去重键：`~/.dsh/storages/dsh-bao/notified.json`；子任务运行快照：`~/.dsh/storages/dsh-bao/subtasks.json`（重启后未结束的运行标 `interrupted`，可重跑；超时自动续跑的到期时间随运行记录落盘，重载后按原到期时间恢复，已到期的会立即排队续跑）；时间线报告：`~/.dsh/storages/dsh-bao/timeline-reports.json`（最多保留 100 份）；失败续跑记录：`~/.dsh/storages/dsh-bao/failure-recovery.json`（重启后上次未发出的等待中续跑不会补发，标为 `cancelled`）。
 - 知识库：`~/.dsh/storages/dsh-bao/knowledge.json`（压缩结论，有效与归档合计默认最多 500 条；超限先淘汰时间线自动进展，再淘汰最旧的显式记忆/归档），时间线自动进展和显式记忆同文件、互不依赖。`action=consolidate` 会读取报告同目录全部 `timeline-reports.history-<UTC时间>.json` 备份与当前报告，合并去重后逐份回填；历史条目的 `source.sessionId / reportId` 用于溯源，标题形如 `历史进展：<会话或项目> · <本地时间>`。清理备份仍在同目录，确认无误后可自行归档；备份本身不是知识库，不会被直接召回，只有回填后的结论才会进入知识库。
 - 看板不可用：工具与面板返回错误并保留上次快照；不会阻塞会话。
@@ -230,6 +264,13 @@ node --test test/board.test.mjs test/triage.test.mjs
 - 规则：**不要用 PowerShell 读写含中文的源码**，统一用编辑器 / write 工具，或 python `encoding="utf-8"`。
 
 ## 版本记录（最新在前）
+
+### v0.23.0 增量（2026-12-22）：数据导出/导入/手工恢复与历史清理（P0-4 收尾）+ 发布工具箱（P0-5）
+
+- **数据控制 CLI**：新增零依赖 `lib/storage-control.mjs` 与 `scripts/bao-backup.mjs`（`npm run backup -- <命令>` 等价），支持 `list / export / import / restore / cleanup`。导出包格式 `dsh-bao-backup` v1，只含白名单关键数据；导入整包校验、导入前快照、逐项原子写与失败回滚；恢复只允许同一数据项自己的轮转备份、拒绝写锁并保留恢复前现场；历史清理默认 dry-run、永不删除主文件与 `.bak-*`。所有写操作记录 `storage-audit.jsonl`（不含正文）。
+- **面板与 HTTP**：`/api/dsh-bao/storage` GET 返回各数据项状态（不暴露本机绝对路径与备份文件名，避免信息泄露），POST 仅开放 `export`；导入/恢复/清理必须停用 DSH 后走 CLI，运行中的面板不热改内存数据。面板新增「数据与备份」区：查看备份状态、降级/写锁告警、一键导出数据，并展示 CLI 用法提示。
+- **发布门禁与兼容性**：新增 `scripts/release-check.mjs`（`npm run release:check / release:pack / release:tag`），检查版本、README 安装链接与版本记录、CHANGELOG、tag、工作区洁净与发布包文件清单，从明确提交的干净 worktree 打包并生成 `dist/v<版本>/dsh-xiaobao-<版本>.tgz` 与 `SHA256SUMS.txt`，再解包做工具/路由/health 注册冒烟。`engines.dsh` 增加上限为 `>=0.1.1-rc.2 <0.1.2-0`，`verify.mjs` 支持复合比较范围；补 `CHANGELOG.md`、兼容矩阵与维护者发布流程（见「兼容性与发布」）。安装说明改为指向 v0.23.0 Release 附件，发布包只含运行时文件、README、CHANGELOG、LICENSE、面板资源与备份 CLI。GitHub Actions 扩展为 Ubuntu + Windows、Node 22 的 verify 矩阵，并另跑一次干净检出打包 + 解包注册冒烟。
+- **测试**：新增 `test/storage-control.test.mjs` 11 项（列表/导出排除敏感文件/导入往返与校验拒绝/写锁拒绝/中途失败回滚/恢复路径与合法性/降级标记清理/清理 dry-run 与 apply/CLI 端到端）；`test/storage-health.test.mjs` 新增数据控制路由测试（GET 不暴露路径、POST export、import/restore/cleanup 被拒、405）。全量 `node --test test/*.test.mjs` 221 通过 / 0 失败；`node scripts/release-check.mjs` 静态门禁通过；真实 DSH `0.1.1-rc.2` 的干净临时 profile 安装与组合验证见「兼容性与发布」。
 
 ### v0.22.0 增量（2026-12-22）：统一存储层与损坏/写失败保护（P0-4）
 

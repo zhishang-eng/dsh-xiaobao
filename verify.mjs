@@ -85,7 +85,7 @@ function textFile(file) {
   if (runtime === '') {
     record('warn', 'engines', '无法读取 dsh --version，跳过比对')
   } else if (typeof declared !== 'string' || declared === '') {
-    record('warn', 'engines', 'package.json 未声明 engines.dsh；运行时 dsh=' + runtime + '，建议声明 ">=0.1.1-rc.2"')
+    record('warn', 'engines', 'package.json 未声明 engines.dsh；运行时 dsh=' + runtime + '，建议声明 ">=0.1.1-rc.2 <0.1.2-0"')
   } else if (satisfies(declared, runtime)) {
     record('pass', 'engines', 'dsh=' + runtime + ' 满足 ' + declared)
   } else {
@@ -146,7 +146,7 @@ function textFile(file) {
 
 // 7. 入口文件 ------------------------------------------------------------
 {
-  const required = ['lib/index.mjs', 'lib/client.js', 'lib/board.mjs', 'lib/triage.mjs', 'lib/deepen.mjs', 'lib/deepen-ai.mjs', 'lib/subtask.mjs', 'lib/subtask-render.mjs', 'lib/subtask-store.mjs', 'lib/timeline-reports.mjs', 'lib/scan.mjs', 'lib/wecom.mjs', 'cordis.patch.yml', 'package.json']
+  const required = ['lib/index.mjs', 'lib/client.js', 'lib/board.mjs', 'lib/triage.mjs', 'lib/deepen.mjs', 'lib/deepen-ai.mjs', 'lib/subtask.mjs', 'lib/subtask-render.mjs', 'lib/subtask-store.mjs', 'lib/timeline-reports.mjs', 'lib/scan.mjs', 'lib/wecom.mjs', 'lib/json-store.mjs', 'lib/storage-control.mjs', 'scripts/bao-backup.mjs', 'cordis.patch.yml', 'package.json', 'README.md', 'CHANGELOG.md', 'LICENSE']
   const missing = required.filter((file) => {
     try {
       return !statSync(path.join(root, file)).isFile()
@@ -189,10 +189,10 @@ function collect(dir, out) {
   }
 }
 
-/** 极简 semver：支持 ">=x.y.z[-pre]"、"^x.y.z"、精确版本。 */
+/** 极简 semver：支持空格分隔的复合比较（">=x <y"、">x"、"<=y"）、"^x.y.z"、精确版本。 */
 function satisfies(range, version) {
   const parse = (text) => {
-    const match = String(text).trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/)
+    const match = String(text).trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/)
     if (match === null) return null
     return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]), pre: match[4] ?? '' }
   }
@@ -205,17 +205,43 @@ function satisfies(range, version) {
     if (a.pre === b.pre) return 0
     if (a.pre === '') return 1
     if (b.pre === '') return -1
-    return a.pre < b.pre ? -1 : 1
+    const ap = a.pre.split('.')
+    const bp = b.pre.split('.')
+    for (let i = 0; i < Math.max(ap.length, bp.length); i++) {
+      const x = ap[i]
+      const y = bp[i]
+      if (x === undefined) return -1
+      if (y === undefined) return 1
+      if (x === y) continue
+      const xn = /^\d+$/.test(x)
+      const yn = /^\d+$/.test(y)
+      if (xn && yn) return Number(x) - Number(y)
+      if (xn) return -1
+      if (yn) return 1
+      return x < y ? -1 : 1
+    }
+    return 0
   }
-  const text = String(range).trim()
-  if (text.startsWith('>=')) {
-    const right = parse(text.slice(2))
-    return right !== null && compare(left, right) >= 0
-  }
-  if (text.startsWith('^')) {
-    const right = parse(text.slice(1))
-    return right !== null && compare(left, right) >= 0 && left.major === right.major
-  }
-  const right = parse(text)
-  return right !== null && compare(left, right) === 0
+  const tokens = String(range).trim().split(/\s+/).filter(Boolean)
+  if (tokens.length === 0) return false
+  return tokens.every((token) => {
+    let op = '='
+    let raw = token
+    for (const candidate of ['>=', '<=', '>', '<', '^']) {
+      if (token.startsWith(candidate)) {
+        op = candidate
+        raw = token.slice(candidate.length)
+        break
+      }
+    }
+    const right = parse(raw)
+    if (right === null) return false
+    const cmp = compare(left, right)
+    if (op === '>=') return cmp >= 0
+    if (op === '>') return cmp > 0
+    if (op === '<=') return cmp <= 0
+    if (op === '<') return cmp < 0
+    if (op === '^') return cmp >= 0 && left.major === right.major
+    return cmp === 0
+  })
 }

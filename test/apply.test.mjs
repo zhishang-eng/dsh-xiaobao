@@ -74,7 +74,7 @@ test('apply() 在 mock ctx 上可装配、可清理', () => {
   assert.ok(mock.sections[0].text.includes('bao_report'))
   assert.ok(mock.sections[0].text.includes('bao_knowledge'))
 
-  assert.equal(mock.routes.length, 13)
+  assert.equal(mock.routes.length, 14)
   const paths = mock.routes.map((route) => route.path)
   assert.ok(paths.includes('/api/dsh-bao/digest'))
   assert.ok(paths.includes('/api/dsh-bao/report-session'))
@@ -82,6 +82,7 @@ test('apply() 在 mock ctx 上可装配、可清理', () => {
   assert.ok(paths.includes('/api/dsh-bao/timeline-reports'))
   assert.ok(paths.includes('/api/dsh-bao/knowledge'))
   assert.ok(paths.includes('/api/dsh-bao/recovery'))
+  assert.ok(paths.includes('/api/dsh-bao/storage'))
   for (const route of mock.routes) {
     assert.ok(String(route.path).startsWith('/api/dsh-bao/'))
     assert.equal(typeof route.handler, 'function')

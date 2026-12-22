@@ -1,6 +1,6 @@
 {
   "name": "dsh-xiaobao",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "type": "module",
   "description": "小宝：把多个项目收敛成一次只做一个决定的注意力助理（分诊面板 + 该做清单 + 就地操作 + 交办即深化 + 自审查 + IM 通知 + 企微指令 + 会话时间线 + 本地知识库与历史报告逐份回填）。",
   "license": "MIT",
@@ -28,7 +28,7 @@
     "inbox"
   ],
   "engines": {
-    "dsh": ">=0.1.1-rc.2"
+    "dsh": ">=0.1.1-rc.2 <0.1.2-0"
   },
   "exports": {
     ".": "./lib/index.mjs",
@@ -42,10 +42,9 @@
     "icon.svg",
     "cordis.patch.yml",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
-    "verify.mjs",
-    "test",
-    "scripts/check-encoding.mjs"
+    "scripts/bao-backup.mjs"
   ],
   "dsh": {
     "bundle": {
@@ -61,6 +60,10 @@
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "check": "node scripts/check-encoding.mjs",
-    "verify": "node verify.mjs"
+    "verify": "node verify.mjs",
+    "backup": "node scripts/bao-backup.mjs",
+    "release:check": "node scripts/release-check.mjs",
+    "release:pack": "node scripts/release-check.mjs --pack",
+    "release:tag": "node scripts/release-check.mjs --tag --pack"
   }
 }

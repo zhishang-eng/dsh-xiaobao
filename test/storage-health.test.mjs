@@ -99,9 +99,11 @@ function callRoute(route, { method = 'GET', body } = {}) {
     if (body !== undefined) {
       const payload = JSON.stringify(body)
       Promise.resolve().then(async () => {
+        // 先调用 handler 让它注册 data/end 监听，再喂请求体；否则 route 永远等不到 end。
+        const handled = route.handler(req, res)
         listeners.data?.(Buffer.from(payload))
         listeners.end?.()
-        await route.handler(req, res)
+        await handled
       }).catch(reject)
     } else {
       Promise.resolve(route.handler(req, res)).catch(reject)
@@ -120,7 +122,7 @@ test('v0.22 存储健康：正常→损坏后从备份恢复→无备份降级�
     const health = await callRoute(first.route('/api/dsh-bao/health'))
     assert.equal(health.status, 200)
     assert.equal(health.body.ok, true)
-    assert.equal(health.body.version, '0.22.0')
+    assert.equal(health.body.version, '0.23.0')
     assert.equal(health.body.storageOk, true)
     for (const name of ['snoozes', 'digest', 'notified', 'localTasks', 'subtasks', 'approvals', 'timelineReports', 'knowledge', 'failureRecovery']) {
       assert.ok(health.body.storage.components[name], '健康检查应包含组件 ' + name)
@@ -367,5 +369,39 @@ test('v0.22 知识库与时间线报告：损坏后从有效备份恢复，无�
     assert.equal(existsSync(tlFile), false, '降级时不能写出空报告库覆盖现场')
   } finally {
     await degraded.dispose().catch(() => {})
+  }
+})
+
+test('v0.22 数据控制路由：面板只读列表和导出，导入/恢复/清理由停用后的脚本完成', async () => {
+  resetStorage()
+  const app = mount()
+  try {
+    const listed = await callRoute(app.route('/api/dsh-bao/storage'))
+    assert.equal(listed.status, 200)
+    assert.equal(listed.body.ok, true)
+    assert.ok(Array.isArray(listed.body.excluded))
+    const knowledge = listed.body.components.find((component) => component.name === 'knowledge')
+    assert.ok(knowledge, '列表应包含知识库')
+    assert.equal(typeof knowledge.label, 'string')
+    assert.equal('path' in knowledge, false, 'HTTP 响应不应暴露本机路径')
+
+    const exported = await callRoute(app.route('/api/dsh-bao/storage'), { method: 'POST', body: { action: 'export' } })
+    assert.equal(exported.status, 200)
+    assert.equal(exported.body.ok, true)
+    assert.match(exported.body.outFile, /exports[\\/]bao-export-/)
+    assert.ok(existsSync(exported.body.outFile))
+    const bundle = JSON.parse(readFileSync(exported.body.outFile, 'utf8'))
+    assert.equal(bundle.format, 'dsh-bao-backup')
+    assert.equal(bundle.components.some((component) => component.name === 'secrets'), false)
+
+    for (const action of ['import', 'restore', 'cleanup']) {
+      const rejected = await callRoute(app.route('/api/dsh-bao/storage'), { method: 'POST', body: { action } })
+      assert.equal(rejected.status, 400, action + ' 不应通过面板执行')
+      assert.match(rejected.body.error, /只支持 action=export/)
+    }
+    const wrongMethod = await callRoute(app.route('/api/dsh-bao/storage'), { method: 'DELETE' })
+    assert.equal(wrongMethod.status, 405)
+  } finally {
+    await app.dispose()
   }
 })

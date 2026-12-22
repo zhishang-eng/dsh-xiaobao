@@ -6,10 +6,28 @@ on:
 
 jobs:
   verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - name: 编码 / 单测 / 版本 / engines / 入口
+        run: node verify.mjs
+      - name: 发布元数据与包内容静态门禁
+        run: node scripts/release-check.mjs
+
+  package-smoke:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - run: node verify.mjs
+      - name: 干净检出打包 + SHA256 + 解包注册冒烟
+        run: node scripts/release-check.mjs --pack
