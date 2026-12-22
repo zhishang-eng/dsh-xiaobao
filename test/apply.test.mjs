@@ -1,9 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 // 冒烟：mock 一份 ctx，直接跑 apply()，专治「一装就崩」。
 // 不连真实看板（apiBase 指向 1 号端口）、不连企微（DSH_BAO_NO_SECRETS）。
 process.env.DSH_BAO_NO_SECRETS = '1'
+process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'dsh-bao-apply-'))
 
 const { apply, name, inject } = await import('../lib/index.mjs')
 
@@ -55,7 +59,7 @@ test('apply() 在 mock ctx 上可装配、可清理', () => {
   apply(mock.ctx, { apiBase: 'http://127.0.0.1:9', pollMinutes: 60 })
 
   const toolNames = mock.tools.map((tool) => tool.name).sort()
-  assert.deepEqual(toolNames, ['bao_digest', 'bao_intake', 'bao_report', 'bao_selfcheck', 'bao_subtask', 'bao_triage'])
+  assert.deepEqual(toolNames, ['bao_digest', 'bao_intake', 'bao_knowledge', 'bao_report', 'bao_selfcheck', 'bao_subtask', 'bao_triage'])
   for (const tool of mock.tools) {
     assert.equal(typeof tool.execute, 'function')
     assert.equal(typeof tool.description, 'string')
@@ -68,13 +72,16 @@ test('apply() 在 mock ctx 上可装配、可清理', () => {
   assert.ok(mock.sections[0].text.includes('bao_digest'))
   assert.ok(mock.sections[0].text.includes('bao_subtask'))
   assert.ok(mock.sections[0].text.includes('bao_report'))
+  assert.ok(mock.sections[0].text.includes('bao_knowledge'))
 
-  assert.equal(mock.routes.length, 11)
+  assert.equal(mock.routes.length, 13)
   const paths = mock.routes.map((route) => route.path)
   assert.ok(paths.includes('/api/dsh-bao/digest'))
   assert.ok(paths.includes('/api/dsh-bao/report-session'))
   assert.ok(paths.includes('/api/dsh-bao/subtask'))
   assert.ok(paths.includes('/api/dsh-bao/timeline-reports'))
+  assert.ok(paths.includes('/api/dsh-bao/knowledge'))
+  assert.ok(paths.includes('/api/dsh-bao/recovery'))
   for (const route of mock.routes) {
     assert.ok(String(route.path).startsWith('/api/dsh-bao/'))
     assert.equal(typeof route.handler, 'function')

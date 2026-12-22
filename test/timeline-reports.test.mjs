@@ -18,6 +18,9 @@ const {
   summarizeWithModel,
   renderTimelineReport,
   createTimelineReportManager,
+  summarizeRuleText,
+  stripMarkdownForSummary,
+  RULE_LATEST_MAX_CHARS,
 } = await import('../lib/timeline-reports.mjs')
 const { apply } = await import('../lib/index.mjs')
 
@@ -92,6 +95,17 @@ function makeManager({ cfg = {}, storageFile, services = {}, events, getSelectio
   }
 }
 
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function waitFor(check, { timeout = 2000, interval = 10, label = '条件' } = {}) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    if (await check()) return
+    await delay(interval)
+  }
+  assert.ok(await check(), '等待超时：' + label)
+}
+
 // ------------------------------------------------ 1. 有界摘录
 test('extractSessionProgress：摘录文本/工具计数/错误/回合，并抹掉凭据', () => {
   const events = [
@@ -156,6 +170,22 @@ test('extractSessionProgress：data.error 与缺失 message 也能取到错误�
   const noContent = extractSessionProgress([{ type: 'assistant/message', data: { message: {} } }])
   assert.equal(noContent.assistantMessages, 0)
   assert.equal(noContent.skippedEvents, 1)
+})
+
+test('extractSessionProgress：工具活动与中间旁白不算实时里程碑，最终答复或异常回合才算', () => {
+  const toolOnly = extractSessionProgress([assistant([toolCallBlock('c1', 'read_file')]), toolResult('c1')])
+  assert.equal(toolOnly.hasProgress, true, '工具活动仍是可总结的新进展')
+  assert.equal(toolOnly.hasMilestone, false, '只有工具活动不能触发实时报告')
+
+  const narration = extractSessionProgress([assistant([textBlock('我先看日志'), toolCallBlock('c1', 'read_file')])])
+  assert.equal(narration.hasProgress, true)
+  assert.equal(narration.hasMilestone, false, '带工具调用的中间旁白不能触发实时报告')
+  assert.equal(narration.latestText, '我先看日志', '旁白仍进入摘录，随后并入里程碑报告')
+
+  assert.equal(extractSessionProgress([assistant([textBlock('修复完成，测试通过')])]).hasMilestone, true, '最终答复是里程碑')
+  assert.equal(extractSessionProgress([toolResult('c1')]).hasMilestone, false)
+  assert.equal(extractSessionProgress([turnEnd('completed')]).hasMilestone, false, '正常回合边界不算里程碑')
+  assert.equal(extractSessionProgress([turnEnd('error', { error: { message: 'provider 500' } })]).hasMilestone, true, '异常回合是里程碑')
 })
 
 // ------------------------------------------------ 2. 模型输出校验与渲染
@@ -254,6 +284,38 @@ test('buildRuleReport/buildTimelinePrompt/renderTimelineReport：规则稿含进
   assert.equal(noProgress.title, '会话 sess-2')
   assert.ok(noProgress.progress.some((line) => line.includes('输出达到上限')))
   assert.equal(noProgress.nextSteps.length, 1)
+})
+
+test('summarizeRuleText：按完整句子提炼结论，超长单句只在分句边界收口，不拦腰截断', () => {
+  const sentences = Array.from({ length: 40 }, (_, index) => '第' + (index + 1) + '项检查已完成并通过回归。').join('')
+  const raw = '以下是执行回执，请查收。\n\n## 结果\n\n' + sentences
+  const summary = summarizeRuleText(raw)
+  assert.equal(summary, '第1项检查已完成并通过回归。 第2项检查已完成并通过回归。 第3项检查已完成并通过回归。')
+  assert.ok(summary.length <= RULE_LATEST_MAX_CHARS)
+  assert.equal(summary.endsWith('…'), false, '完整句子收口不带截断省略号')
+  assert.equal(summary.includes('以下是执行回执'), false, '开场白不占结论位置')
+
+  const linked = summarizeRuleText('已完成[验收报告](E:/very/long/path/report.md)并修复**三处**问题。工具日志已归档。')
+  assert.match(linked, /已完成验收报告并修复三处问题/)
+  assert.doesNotMatch(linked, /very\/long|report\.md|\*\*/)
+  assert.equal(stripMarkdownForSummary('```txt\ncode only\n```\n\n- 真实结论'), '真实结论')
+
+  const longSentence = '已完成全部验收项，' + Array.from({ length: 90 }, (_, index) => '第' + (index + 1) + '项检查通过，').join('') + '后续可发布。'
+  const fitted = summarizeRuleText(longSentence, 200)
+  assert.ok(fitted.length <= 200)
+  assert.ok(fitted.endsWith('……'), '单句超预算时明确标出省略')
+  assert.ok(longSentence.startsWith(fitted.slice(0, -2)), '只保留开头完整分句，不从半句中间硬切')
+
+  const report = buildRuleReport({
+    sessionId: 'sess-long',
+    meta: { title: '长文报告', cwd: 'E:\\work\\demo' },
+    digest: { textCount: 1, toolCalls: 0, tools: {}, toolErrors: [], texts: [longSentence], latestText: longSentence, lastTurnEnd: null },
+    generatedAt: '2026-12-21T00:00:00Z',
+  })
+  const latest = report.progress.find((line) => line.startsWith('最新进展：'))
+  assert.ok(latest.length <= RULE_LATEST_MAX_CHARS + '最新进展：'.length)
+  assert.ok(latest.endsWith('……'))
+  assert.doesNotMatch(latest.slice(0, -2), /…$/)
 })
 
 // ------------------------------------------------ 3. 模型摘要（协议/失败/超时）
@@ -650,71 +712,232 @@ test('manager：同一会话并发生成只跑一次，后到的请求直接返�
   }
 })
 
-// ------------------------------------------------ 7. 自动巡检与清理
-test('autoTick：有新事件达阈值才生成（trigger=auto），冷却期内不重复，开关可关，dispose 后不再跑', async () => {
+// ------------------------------------------------ 7. 实时跟进（事件驱动，无定时巡检）与清理
+test('realtime：有新进展就去抖生成规则摘要（零模型调用），非正常回合算进展，关闭/清理后不生成', async () => {
+  let modelCalls = 0
   const bus = captureEvents()
-  const session = fakeSession('sess-auto', [])
-  const services = { sessions: { get: () => session, list: () => [session] } }
+  const events = []
+  const session = fakeSession('sess-live', events)
+  const llm = { stream() { modelCalls += 1; throw new Error('实时默认规则不应调用模型') } }
+  const services = { llm, sessions: { get: () => session, list: () => [session] } }
   const ctx = { on: (name, fn) => bus.on(name, fn), get: (name) => services[name] }
   const manager = createTimelineReportManager({
     ctx,
     cfg: {
-      timelineReportsEnabled: false,
-      timelineReportAuto: true,
-      timelineReportMode: 'rules',
-      timelineReportMinutes: 5,
-      timelineMinNewEvents: 3,
+      timelineReportsEnabled: true,
+      timelineRealtimeEnabled: true,
+      timelineRealtimeDebounceMs: 25,
+      timelineReportMode: 'auto',
     },
-    getSelection: () => null,
-    storageFile: join(SANDBOX, 'timeline-store', 'auto.json'),
+    getSelection: () => ({ provider: 'p', model: 'm' }),
+    storageFile: join(SANDBOX, 'timeline-store', 'live.json'),
   })
   try {
-    const push = (event) => { session.snapshotEvents = () => session._events.slice() }
-    session._events = []
-    push()
-    const record = (event) => {
-      session._events.push(event)
+    assert.equal(manager.realtimeStatus().enabled, true)
+    assert.equal(manager.realtimeStatus().mode, 'rules')
+    const emit = (event) => {
+      events.push(event)
       bus.emit('session/event', session, event)
     }
-    record(assistant([textBlock('自动一'), toolCallBlock('c1', 'read_file')]))
-    record(assistant([textBlock('自动二')]))
-    assert.equal((await manager.autoTick()).generated, 0, '不足最小新事件数不生成')
-    record(assistant([textBlock('自动三')]))
-    const tick = await manager.autoTick()
-    assert.equal(tick.generated, 1)
-    const report = manager.latest({ sessionId: 'sess-auto' }).report
-    assert.equal(report.trigger, 'auto')
-    assert.match(report.text, /自动生成/)
-    record(assistant([textBlock('自动四')]))
-    record(assistant([textBlock('自动五')]))
-    record(assistant([textBlock('自动六')]))
-    assert.equal((await manager.autoTick()).generated, 0, '冷却期内即使事件够多也不重复生成')
-    assert.equal(manager.overview().reports.length, 1)
+    emit({ type: 'step/start', data: { turn: 1, step: 1 } })
+    // 中间旁白 + 工具调用不单独出报告；等最终答复（无工具调用的正文）才触发。
+    emit(assistant([textBlock('实时一'), toolCallBlock('c1', 'read_file')]))
+    await delay(70)
+    assert.equal(manager.overview().reports.length, 0, '工具调用与中间旁白不得单独触发实时报告')
+    emit(assistant([textBlock('实时二')]))
+    await waitFor(() => manager.overview().reports.length === 1, { label: '去抖后生成首份实时报告' })
+    const report = manager.latest({ sessionId: 'sess-live' }).report
+    assert.equal(report.trigger, 'realtime')
+    assert.equal(report.source, 'rules')
+    assert.match(report.text, /实时生成/)
+    assert.match(report.text, /实时一/, '本回合中间旁白并入最终报告')
+    assert.match(report.text, /实时二/)
+    assert.match(report.text, /read_file×1/, '本回合工具活动并入最终报告')
+    assert.equal(modelCalls, 0)
+
+    // 只有正常结束的边界不算新进展；异常结束本身就是用户该知道的新进展。
+    emit(turnEnd('completed'))
+    await delay(80)
+    assert.equal(manager.overview().reports.length, 1, '普通回合边界不应触发新报告')
+    emit(turnEnd('error', { error: { message: 'provider 500' } }))
+    await waitFor(() => manager.overview().reports.length === 2, { label: '异常回合触发实时报告' })
+    assert.equal(manager.latest({ sessionId: 'sess-live' }).report.trigger, 'realtime')
+
+    // 关闭后新事件不再触发。
+    const off = manager.setRealtimeEnabled(false)
+    assert.equal(off.enabled, false)
+    emit(assistant([textBlock('关闭后的新进展')]))
+    await delay(80)
+    assert.equal(manager.overview().reports.length, 2, '关闭实时跟进后不得自动生成')
+
+    // 重新打开时积压的新进展会补排；随后立刻 dispose 必须清掉定时器与监听。
+    const on = manager.setRealtimeEnabled(true)
+    assert.equal(on.enabled, true)
+    emit(assistant([textBlock('dispose 前不得落盘')]))
+    await manager.dispose()
+    await delay(90)
+    assert.equal(manager.overview().reports.length, 2, 'dispose 后定时器不得再触发')
+    assert.equal(bus.listeners.get('session/event')?.length ?? 0, 0, 'dispose 必须移除事件监听')
   } finally {
     await manager.dispose()
   }
-  assert.equal(await manager.autoTick().then((value) => value.generated), 0, 'dispose 后不再自动生成')
-  assert.equal(bus.listeners.get('session/event')?.length ?? 0, 0, 'dispose 必须移除事件监听')
 })
 
-test('autoTick：timelineReportAuto=false 明确关闭，即使事件充足也不生成', async () => {
-  const session = fakeSession('sess-autooff', [])
-  const services = { sessions: { get: () => session, list: () => [session] } }
+test('realtime：旧开关 timelineReportAuto=false 时初始关闭、可手动打开并持久化；打开时补排积压进展', async () => {
   const bus = captureEvents()
+  const events = []
+  const session = fakeSession('sess-live-off', events)
+  const services = { sessions: { get: () => session, list: () => [session] } }
+  const ctx = { on: (name, fn) => bus.on(name, fn), get: (name) => services[name] }
+  const storageFile = join(SANDBOX, 'timeline-store', 'live-persist.json')
+  const manager = createTimelineReportManager({
+    ctx,
+    cfg: { timelineReportsEnabled: true, timelineReportAuto: false, timelineRealtimeDebounceMs: 25, timelineReportMode: 'rules' },
+    getSelection: () => null,
+    storageFile,
+  })
+  const emit = (event) => {
+    events.push(event)
+    bus.emit('session/event', session, event)
+  }
+  try {
+    assert.equal(manager.realtimeStatus().enabled, false)
+    emit(assistant([textBlock('旧开关关闭期间不该自动总结')]))
+    await delay(80)
+    assert.equal(manager.overview().reports.length, 0)
+    const opened = manager.setRealtimeEnabled(true)
+    assert.equal(opened.enabled, true)
+    await waitFor(() => manager.overview().reports.length === 1, { label: '打开后补排积压进展' })
+    assert.equal(manager.latest({ sessionId: 'sess-live-off' }).report.trigger, 'realtime')
+    await manager.flush()
+    const stored = JSON.parse(readFileSync(storageFile, 'utf8'))
+    assert.equal(stored.realtimeEnabled, true, '开关必须落盘')
+  } finally {
+    await manager.dispose()
+  }
+  // 新实例从持久化文件恢复开关状态，即使旧配置本身是关闭的。
+  const reopened = createTimelineReportManager({
+    ctx,
+    cfg: { timelineReportsEnabled: true, timelineReportAuto: false, timelineRealtimeDebounceMs: 25, timelineReportMode: 'rules' },
+    getSelection: () => null,
+    storageFile,
+  })
+  try {
+    assert.equal(reopened.realtimeStatus().enabled, true)
+    reopened.setRealtimeEnabled(false)
+    assert.equal(reopened.realtimeStatus().enabled, false)
+  } finally {
+    await reopened.dispose()
+  }
+})
+
+test('realtime：正在生成时到达的新进展会排队，生成结束后自动补一份（不丢最新进展）', async () => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  let streams = 0
+  const llm = {
+    stream() {
+      streams += 1
+      const first = streams === 1
+      return {
+        async *[Symbol.asyncIterator]() {
+          if (first) await gate
+          yield { type: 'text-delta', text: JSON.stringify({ summary: first ? '第一份慢摘要' : '第二份补排摘要', progress: ['已完成'] }) }
+        },
+      }
+    },
+  }
+  const bus = captureEvents()
+  const events = []
+  const session = fakeSession('sess-live-queue', events)
+  const services = { llm, sessions: { get: () => session, list: () => [session] } }
   const ctx = { on: (name, fn) => bus.on(name, fn), get: (name) => services[name] }
   const manager = createTimelineReportManager({
     ctx,
-    cfg: { timelineReportsEnabled: false, timelineReportAuto: false, timelineReportMode: 'rules', timelineMinNewEvents: 1 },
-    getSelection: () => null,
-    storageFile: join(SANDBOX, 'timeline-store', 'auto-off.json'),
+    cfg: {
+      timelineReportsEnabled: true,
+      timelineRealtimeEnabled: true,
+      timelineRealtimeMode: 'model',
+      timelineRealtimeDebounceMs: 20,
+      timelineReportMode: 'auto',
+    },
+    getSelection: () => ({ provider: 'p', model: 'm' }),
+    storageFile: join(SANDBOX, 'timeline-store', 'live-queue.json'),
   })
   try {
-    session._events = [assistant([textBlock('不该被自动总结')])]
-    session.snapshotEvents = () => session._events.slice()
-    bus.emit('session/event', session, session._events[0])
-    assert.deepEqual(await manager.autoTick(), { ok: true, generated: 0 })
-    assert.equal(manager.overview().reports.length, 0)
+    events.push(assistant([textBlock('第一段进展')]))
+    bus.emit('session/event', session, events[0])
+    await waitFor(() => streams >= 1, { label: '首份实时模型摘要开始' })
+    assert.equal(manager.realtimeStatus().busy, true)
+    events.push(assistant([textBlock('生成期间到达的第二段进展')]))
+    bus.emit('session/event', session, events[1])
+    assert.ok(manager.realtimeStatus().pending >= 1, '生成期间到达的进展应排队')
+    release()
+    await waitFor(() => manager.overview().reports.length === 2, { label: '首份完成后补排第二份' })
+    assert.equal(streams, 2)
+    assert.equal(manager.latest({ sessionId: 'sess-live-queue' }).report.trigger, 'realtime')
+    assert.equal(manager.latest({ sessionId: 'sess-live-queue' }).report.source, 'model')
   } finally {
+    release()
+    await manager.dispose()
+  }
+})
+
+test('realtime：手动模型生成进行中打开实时开关，积压进展在手动生成结束后由 generate 统一补排', async () => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  let streams = 0
+  const llm = {
+    stream() {
+      streams += 1
+      return {
+        async *[Symbol.asyncIterator]() {
+          await gate
+          yield { type: 'text-delta', text: JSON.stringify({ summary: '手动模型摘要', progress: ['手动部分完成'] }) }
+        },
+      }
+    },
+  }
+  const bus = captureEvents()
+  const events = []
+  const session = fakeSession('sess-live-manual', events)
+  const services = { llm, sessions: { get: () => session, list: () => [session] } }
+  const ctx = { on: (name, fn) => bus.on(name, fn), get: (name) => services[name] }
+  const manager = createTimelineReportManager({
+    ctx,
+    cfg: {
+      timelineReportsEnabled: true,
+      timelineRealtimeEnabled: false,
+      timelineRealtimeDebounceMs: 20,
+      timelineReportMode: 'auto',
+      timelineRealtimeMode: 'rules',
+    },
+    getSelection: () => ({ provider: 'p', model: 'm' }),
+    storageFile: join(SANDBOX, 'timeline-store', 'live-manual-queue.json'),
+  })
+  try {
+    events.push(assistant([textBlock('手动任务第一段')]))
+    bus.emit('session/event', session, events[0])
+    const manual = manager.generate({ sessionId: 'sess-live-manual', trigger: 'manual' })
+    await waitFor(() => streams >= 1, { label: '手动模型生成已开始' })
+    events.push(assistant([textBlock('手动生成期间到达的新进展')]))
+    bus.emit('session/event', session, events[1])
+    const toggled = manager.setRealtimeEnabled(true)
+    assert.equal(toggled.enabled, true)
+    assert.ok(manager.realtimeStatus().pending >= 1, '生成中打开实时开关应把积压进展排队')
+    release()
+    const manualResult = await manual
+    assert.equal(manualResult.created, true)
+    assert.equal(manualResult.report.trigger, 'manual')
+    await waitFor(() => manager.overview().reports.length === 2, { label: '手动生成结束后补排实时报告' })
+    const reports = manager.overview().reports
+    assert.equal(reports[0].trigger, 'realtime')
+    assert.equal(reports[0].source, 'rules')
+    assert.match(reports[0].text, /手动生成期间到达的新进展/)
+    assert.equal(streams, 1, '补排的实时报告默认走规则，不再调用模型')
+    assert.equal(manager.realtimeStatus().pending, 0)
+  } finally {
+    release()
     await manager.dispose()
   }
 })
@@ -848,6 +1071,7 @@ test('apply 接入：bao_report 工具生成/列表/最新，HTTP GET/POST 同�
     assert.equal(getRes.body.ok, true)
     assert.equal(getRes.body.reports.length, 2)
     assert.equal(getRes.body.latest.id, forced.report.id)
+    assert.equal(getRes.body.realtime.enabled, false)
 
     const latestRes = await callRoute(route, { method: 'POST', body: { action: 'latest', sessionId: 'sess-http-0001' } })
     assert.equal(latestRes.status, 200)
@@ -866,6 +1090,20 @@ test('apply 接入：bao_report 工具生成/列表/最新，HTTP GET/POST 同�
 
     const badMethod = await callRoute(route, { method: 'PUT' })
     assert.equal(badMethod.status, 405)
+
+    const badRealtime = await callRoute(route, { method: 'POST', body: { action: 'realtime' } })
+    assert.equal(badRealtime.status, 400)
+    assert.match(badRealtime.body.error, /布尔值 enabled/)
+    const onRes = await callRoute(route, { method: 'POST', body: { action: 'realtime', enabled: true } })
+    assert.equal(onRes.status, 200)
+    assert.equal(onRes.body.action, 'realtime')
+    assert.equal(onRes.body.realtime.enabled, true)
+    assert.equal(onRes.body.realtime.mode, 'rules')
+    const onGet = await callRoute(route, { method: 'GET' })
+    assert.equal(onGet.body.realtime.enabled, true)
+    const offRes = await callRoute(route, { method: 'POST', body: { action: 'realtime', enabled: false } })
+    assert.equal(offRes.status, 200)
+    assert.equal(offRes.body.realtime.enabled, false)
 
     const missing = await callRoute(route, { method: 'POST', body: { action: 'generate', sessionId: 'sess-nope' } })
     assert.equal(missing.status, 400)

@@ -101,12 +101,26 @@ async function waitFor(fn, { timeout = 5000, interval = 10, label = 'condition' 
 }
 
 async function seedTask(overrides = {}) {
-  return createLocalBackend().createTask({
+  const backend = createLocalBackend()
+  const task = await backend.createTask({
     title: '测试卡',
     description: '验收标准：运行 node --test 全部通过',
     status: 'todo',
     ...overrides,
   })
+  await backend.addComment(task.id, [
+    '<!-- dsh-brief:v1 -->',
+    '```json',
+    JSON.stringify({
+      goal: '完成测试卡要求的功能并验证',
+      deliverables: ['可运行的实现与通过的测试'],
+      acceptance: ['运行 node --test 全部通过'],
+      writeScopes: ['.'],
+    }),
+    '```',
+  ].join('\n'))
+  await backend.addComment(task.id, '用户批准放行：按任务简报执行。')
+  return task
 }
 
 function pushWorkerDone(env, sessionId, text) {
@@ -274,6 +288,18 @@ test('v0.9 HTTP：/api/dsh-bao/subtask 只开放监管动作，拒绝 accept，t
     assert.equal(paused.status, 200)
     assert.equal(paused.json.ok, true)
     assert.equal(paused.json.run.status, 'paused')
+
+    const removed = await callRoute(route, {
+      method: 'POST',
+      url: '/api/dsh-bao/subtask',
+      body: { action: 'delete', runId: started.run.runId },
+    })
+    assert.equal(removed.status, 200)
+    assert.equal(removed.json.ok, true)
+    assert.equal(removed.json.action, 'delete')
+    assert.equal(removed.json.deletedRunId, started.run.runId)
+    const afterDelete = await callRoute(route, { url: '/api/dsh-bao/subtask' })
+    assert.equal(afterDelete.json.runs.some((item) => item.runId === started.run.runId), false)
 
     const denied = await callRoute(route, {
       method: 'POST',

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  activeSnooze,
   ageTextOf,
   buildTriage,
   findProject,
@@ -79,6 +80,62 @@ test('分诊把等待项排在焦点头部，并计入 counts', () => {
   assert.equal(triage.focus[0].kind, 'waiting')
   assert.ok(triage.risks.some((risk) => risk.kind === 'stale-blocked'))
   assert.ok(triage.risks.some((risk) => risk.kind === 'wip') === false)
+})
+
+test('backlog 里等你批准/澄清的卡必须进入分诊（真实 AFF-4 形态）', () => {
+  const board = {
+    projects: PROJECTS,
+    tasks: [
+      task({
+        id: 'aff-4',
+        identifier: 'AFF-4',
+        title: '优化 DEFLATE inflate 热路径',
+        status: 'backlog',
+        priority: 'high',
+        labels: ['性能', 'lane:C', 'intake:clarify', 'intake:prepared'],
+      }),
+    ],
+  }
+  const triage = buildTriage(board, { now: NOW })
+  assert.equal(triage.counts.waitingUser, 1)
+  assert.equal(triage.focus[0].taskId, 'aff-4')
+  assert.equal(triage.focus[0].kind, 'waiting')
+  assert.equal(triage.focus[0].reason, '等你批准需求翻译稿')
+  assert.equal(triage.byProject.find((entry) => entry.id === 'p1').waitingUser, 1)
+  assert.equal(triage.counts.todos, 0)
+  assert.match(renderTriage(triage), /等你批准需求翻译稿/)
+})
+
+test('backlog 澄清中的卡也算等待，但普通 backlog 不混进待办', () => {
+  const board = {
+    projects: PROJECTS,
+    tasks: [
+      task({ id: 'ask', status: 'backlog', labels: ['intake:clarify'] }),
+      task({ id: 'idea', status: 'backlog', title: '以后再说' }),
+    ],
+  }
+  const triage = buildTriage(board, { now: NOW })
+  assert.equal(triage.counts.waitingUser, 1)
+  assert.equal(triage.focus[0].taskId, 'ask')
+  assert.equal(triage.focus[0].reason, '等你回答澄清问题')
+  assert.equal(triage.counts.todos, 0)
+  assert.equal(triage.todos.length, 0)
+  assert.equal(triage.counts.open, 0)
+})
+
+test('已结束或已归档卡上的等待标签不会重新报警', () => {
+  const board = {
+    projects: PROJECTS,
+    tasks: [
+      task({ id: 'done', status: 'done', labels: ['intake:prepared'] }),
+      task({ id: 'canceled', status: 'canceled', labels: ['intake:clarify'] }),
+      task({ id: 'archived', status: 'backlog', archivedAt: new Date(NOW).toISOString(), labels: ['intake:prepared'] }),
+    ],
+  }
+  const triage = buildTriage(board, { now: NOW })
+  assert.equal(triage.counts.waitingUser, 0)
+  assert.equal(triage.attention.length, 0)
+  assert.equal(triage.focus.length, 0)
 })
 
 test('WIP 超限与空转项目进入风险', () => {
@@ -186,4 +243,159 @@ test('findDuplicate 只找同项目未结束的同名卡', () => {
   ]
   assert.equal(findDuplicate(tasks, 'p1', '同名卡').id, 'a')
   assert.equal(findDuplicate(tasks, 'p1', '别的卡'), undefined)
+})
+
+test('v0.20 backlog 只有旧标题标记不算等待，明确挂等待标签才算', () => {
+  // 旧卡标题里可能残留 [需用户]，但已搁置的 backlog 不应该被它“误复活”抢注意力。
+  assert.equal(isWaitingUser(task({ status: 'backlog', title: '[需用户] 旧标记' })), false)
+  assert.equal(isWaitingUser(task({ status: 'backlog', title: '等你拍板：旧卡' })), false)
+  assert.equal(isWaitingUser(task({ status: 'backlog', labels: ['intake:prepared'], title: '正常标题' })), true)
+  assert.equal(isWaitingUser(task({ status: 'todo', title: '[需用户] 仍然算' })), true)
+})
+
+test('v0.20 等待项超过阈值标为陈旧并降权，不占焦点，但仍在注意力列表里', () => {
+  const board = {
+    projects: PROJECTS,
+    tasks: [
+      task({
+        id: 'aged',
+        identifier: 'T-OLD',
+        title: '等你确认很久了',
+        status: 'todo',
+        priority: 'urgent',
+        labels: ['intake:clarify'],
+        updatedAt: new Date(NOW - 100 * HOUR).toISOString(),
+        createdAt: new Date(NOW - 100 * HOUR).toISOString(),
+      }),
+      task({
+        id: 'fresh',
+        identifier: 'T-NEW',
+        title: '刚等你回答',
+        status: 'todo',
+        labels: ['intake:prepared'],
+      }),
+    ],
+  }
+  const triage = buildTriage(board, { now: NOW, focusLimit: 1 })
+  assert.equal(triage.counts.waitingUser, 2)
+  assert.equal(triage.counts.waitingAged, 1)
+  assert.equal(triage.focus.length, 1)
+  assert.equal(triage.focus[0].taskId, 'fresh')
+  const aged = triage.attention.find((item) => item.taskId === 'aged')
+  assert.equal(aged.aged, true)
+  assert.ok(aged.score < 100)
+  assert.match(triage.summary, /其中陈旧等待 1 件/)
+  assert.equal(triage.byProject.find((entry) => entry.id === 'p1').waitingAged, 1)
+  const text = renderTriage(triage)
+  assert.match(text, /陈旧等待（1/)
+  assert.match(text, /等你确认很久了/)
+  assert.match(text, /### 等你拍板（2）/)
+})
+
+test('v0.20 等待时长按最近活动算，阈值可配置，静音到期自动恢复', () => {
+  const board = {
+    projects: PROJECTS,
+    tasks: [
+      task({
+        id: 'wait',
+        identifier: 'T-WAIT',
+        title: '等你给信息',
+        status: 'todo',
+        labels: ['intake:clarify'],
+        updatedAt: new Date(NOW - 100 * HOUR).toISOString(),
+        createdAt: new Date(NOW - 100 * HOUR).toISOString(),
+      }),
+      task({
+        id: 'quiet',
+        identifier: 'T-QUIET',
+        title: '等你回复口径',
+        status: 'todo',
+        labels: ['intake:prepared'],
+      }),
+    ],
+  }
+  // 最近有评论活动 → 重新计时，不算陈旧等待。
+  const active = buildTriage(board, {
+    now: NOW,
+    activity: { wait: new Date(NOW - 2 * HOUR).toISOString() },
+    waitingStaleHours: 72,
+  })
+  assert.equal(active.counts.waitingAged, 0)
+  assert.equal(active.attention.find((item) => item.taskId === 'wait').aged, false)
+  // 阈值可配置。
+  const stricter = buildTriage(board, { now: NOW, waitingStaleHours: 12 })
+  assert.equal(stricter.counts.waitingAged, 1)
+  // 静音生效：不进等待/焦点/该做，保留在 snoozed 里。
+  const snoozes = { quiet: { until: NOW + 2 * HOUR, createdAt: NOW, reason: '等供应商回复' } }
+  const muted = buildTriage(board, { now: NOW, snoozes, waitingStaleHours: 200 })
+  assert.equal(muted.counts.waitingUser, 1)
+  assert.equal(muted.counts.snoozed, 1)
+  assert.equal(muted.focus.some((item) => item.taskId === 'quiet'), false)
+  assert.equal(muted.attention.some((item) => item.taskId === 'quiet'), false)
+  assert.equal(muted.snoozed[0].note, '等供应商回复')
+  assert.match(muted.summary, /已静音 1 件/)
+  assert.match(renderTriage(muted), /已静音（1）/)
+  // 到期自动恢复。
+  const expired = buildTriage(board, {
+    now: NOW,
+    snoozes: { quiet: { until: NOW - 1, createdAt: NOW - HOUR, reason: '过期了' } },
+    waitingStaleHours: 200,
+  })
+  assert.equal(expired.counts.snoozed, 0)
+  assert.equal(expired.counts.waitingUser, 2)
+  assert.equal(activeSnooze({ quiet: { until: NOW - 1 } }, 'quiet', NOW), undefined)
+  assert.equal(activeSnooze({ quiet: NOW + 1000 }, 'quiet', NOW).until, NOW + 1000)
+})
+
+test('按项目分诊时，别的项目的等待和急事不会抢占本项目的焦点、待办和计数', () => {
+  const other = project('p2', '另一个项目', 'E:\\project\\other')
+  const board = {
+    projects: [...PROJECTS, other],
+    tasks: [
+      task({
+        id: 'mine-wait',
+        identifier: 'Q-1',
+        title: '查询系统等你批准',
+        status: 'backlog',
+        labels: ['intake:prepared'],
+        updatedAt: new Date(NOW - 100 * HOUR).toISOString(),
+        createdAt: new Date(NOW - 100 * HOUR).toISOString(),
+      }),
+      task({ id: 'mine-todo', identifier: 'Q-2', title: '查询系统待做', status: 'todo' }),
+      task({ id: 'mine-run', identifier: 'Q-3', title: '查询系统在跑', status: 'in_progress' }),
+      task({ id: 'theirs-wait', identifier: 'O-1', projectId: 'p2', title: '别的项目等你拍板', status: 'todo', labels: ['intake:clarify'], priority: 'urgent' }),
+      task({
+        id: 'theirs-blocked',
+        identifier: 'O-2',
+        projectId: 'p2',
+        title: '别的项目卡死',
+        status: 'blocked',
+        priority: 'urgent',
+        updatedAt: new Date(NOW - 72 * HOUR).toISOString(),
+        createdAt: new Date(NOW - 72 * HOUR).toISOString(),
+      }),
+      task({ id: 'theirs-run', identifier: 'O-3', projectId: 'p2', title: '别的项目在跑', status: 'in_progress' }),
+    ],
+  }
+  const all = buildTriage(board, { now: NOW, focusLimit: 2 })
+  // 全局焦点被另一个项目的两个急件占满（诊断前提）
+  assert.deepEqual(all.focus.map((item) => item.taskId).sort(), ['theirs-blocked', 'theirs-wait'])
+  const scoped = buildTriage(board, { now: NOW, focusLimit: 2, projectHint: '查询' })
+  assert.equal(scoped.projects.length, 1)
+  assert.equal(scoped.projects[0].id, 'p1')
+  assert.equal(scoped.counts.projects, 1)
+  assert.equal(scoped.counts.open, 2)
+  assert.equal(scoped.counts.waitingUser, 1)
+  assert.equal(scoped.counts.todos, 1)
+  assert.equal(scoped.counts.running, 1)
+  assert.equal(scoped.counts.blocked, 0)
+  assert.equal(scoped.counts.risks, 0)
+  assert.equal(scoped.todos.length, 1)
+  assert.equal(scoped.todos[0].taskId, 'mine-todo')
+  assert.equal(scoped.focus.some((item) => item.taskId.startsWith('theirs')), false)
+  assert.ok(scoped.focus.some((item) => item.taskId === 'mine-wait'))
+  assert.deepEqual(scoped.byProject.map((entry) => entry.id), ['p1'])
+  assert.match(scoped.summary, /^项目：查询系统 · 等你拍板 1 件 · 该做 1 件 · 在推进 1 件 · 风险 0 条（其中陈旧等待 1 件）/)
+  assert.throws(() => buildTriage(board, { now: NOW, projectHint: '不存在的项目' }), /没找到项目/)
+  assert.equal(renderTriage(scoped).includes('别的项目'), false)
 })

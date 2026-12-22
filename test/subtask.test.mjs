@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -16,6 +16,7 @@ process.env.DSH_HOME = SANDBOX
 const { apply } = await import('../lib/index.mjs')
 const { createLocalBackend } = await import('../lib/backends/local.mjs')
 const { parseReviewVerdict } = await import('../lib/subtask.mjs')
+const { archiveStats, readArchivedRuns } = await import('../lib/subtask-archive.mjs')
 
 function mockCtx(services) {
   const tools = []
@@ -120,12 +121,29 @@ async function waitFor(fn, { timeout = 5000, interval = 10, label = 'condition' 
 }
 
 async function seedTask(overrides = {}) {
-  return createLocalBackend().createTask({
+  const backend = createLocalBackend()
+  const task = await backend.createTask({
     title: '测试卡',
     description: '验收标准：运行 node --test 全部通过',
     status: 'todo',
     ...overrides,
   })
+  // v0.19：默认给测试卡补一份「用户已批准」的简报，写范围覆盖整个沙箱工作区；
+  // 专门验证缺简报 / 未批准 / 越界的用例会自行改卡片或评论。
+  await backend.addComment(task.id, [
+    '<!-- dsh-brief:v1 -->',
+    '需求已澄清，以下是批准前的任务简报：',
+    '```json',
+    JSON.stringify({
+      goal: '完成测试卡要求的功能并验证',
+      deliverables: ['可运行的实现与通过的测试'],
+      acceptance: ['运行 node --test 全部通过'],
+      writeScopes: ['.'],
+    }, null, 2),
+    '```',
+  ].join('\n'))
+  await backend.addComment(task.id, '用户批准放行：按任务简报执行。')
+  return task
 }
 
 function pushWorkerDone(env, sessionId, text) {
@@ -364,7 +382,7 @@ test('correct 执行中实时 steer → pause 取消会话并回写评论 → re
 })
 
 test('超时自动暂停并回写证据；correct 后 rerun 可恢复', async () => {
-  const env = makeEnv()
+  const env = makeEnv({ subtaskTimeoutAutoContinue: false })
   try {
     const task = await seedTask({ title: '会超时的卡' })
     const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: false, timeoutSeconds: 0.08 })
@@ -529,6 +547,74 @@ test('启动互斥：卡片已 in_progress 或带运行中标签时小宝不重�
   }
 })
 
+test('delete：只删非执行中的运行记录，不改卡片/评论/文件，并修好重跑链引用与落盘', async () => {
+  const env = makeEnv()
+  const storeFile = join(SANDBOX, 'storages', 'dsh-bao', 'subtasks.json')
+  const readPersisted = () => JSON.parse(readFileSync(storeFile, 'utf8')).runs
+  try {
+    const task = await seedTask({ title: '要清理旧记录的任务' })
+    const first = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: false })
+    const run1 = first.run.runId
+    await assert.rejects(() => env.exec({ action: 'delete', runId: run1 }), /正在执行或审核中.*请先暂停/)
+    await env.exec({ action: 'pause', runId: run1, reason: '稍后再干' })
+
+    // 按卡号删除同样可用；但执行中的运行必须拒绝，暂停后才能删。
+    const live = await seedTask({ title: '正在跑的任务' })
+    const active = await env.exec({ action: 'start', task: live.identifier, cwd: SANDBOX, autoReview: false })
+    await assert.rejects(() => env.exec({ action: 'delete', task: live.identifier }), /正在执行或审核中.*请先暂停/)
+    await env.exec({ action: 'pause', runId: active.run.runId, reason: '测试暂停' })
+    const removedLive = await env.exec({ action: 'delete', task: live.identifier })
+    assert.equal(removedLive.ok, true)
+    assert.equal(removedLive.deletedRunId, active.run.runId)
+    assert.equal((await env.exec({ action: 'status' })).runs.some((run) => run.runId === active.run.runId), false)
+
+    const second = await env.exec({ action: 'rerun', task: task.identifier, note: '第二轮' })
+    const run2 = second.run.runId
+    await env.exec({ action: 'pause', runId: run2, reason: '再停一下' })
+    const third = await env.exec({ action: 'rerun', task: task.identifier, note: '第三轮' })
+    const run3 = third.run.runId
+    assert.equal(third.run.attempt, 3)
+    const cardBefore = await createLocalBackend().getTask(task.id)
+
+    // 执行中的 attempt 3 仍受保护；删掉中间的 attempt 2 后，链从 1 直连 3。
+    await assert.rejects(() => env.exec({ action: 'delete', runId: run3 }), /正在执行或审核中.*请先暂停/)
+    const pausedThird = await env.exec({ action: 'pause', runId: run3, reason: '测试删除链' })
+    assert.equal(pausedThird.run.status, 'paused')
+    const commentsBefore = await createLocalBackend().getComments(task.id)
+    const removed = await env.exec({ action: 'delete', runId: run2 })
+    assert.equal(removed.ok, true)
+    assert.equal(removed.action, 'delete')
+    assert.equal(removed.deletedRunId, run2)
+    assert.equal(removed.taskIdentifier, task.identifier)
+
+    const listed = await env.exec({ action: 'status' })
+    const ownIds = [run1, run2, run3]
+    assert.deepEqual(listed.runs.filter((run) => ownIds.includes(run.runId)).map((run) => run.runId).sort(), [run1, run3].sort())
+    await assert.rejects(() => env.exec({ action: 'status', runId: run2 }), /没找到/)
+
+    let persisted = readPersisted().filter((run) => ownIds.includes(run.runId))
+    assert.deepEqual(persisted.map((run) => run.runId).sort(), [run1, run3].sort())
+    const saved1 = persisted.find((run) => run.runId === run1)
+    const saved3 = persisted.find((run) => run.runId === run3)
+    assert.equal(saved1.supersededBy, run3, '被删记录前一条应改指向后一条')
+    assert.equal(saved3.previousRunId, run1, '被删记录后一条应改指向前一条')
+
+    const cardAfter = await createLocalBackend().getTask(task.id)
+    assert.equal(cardAfter.status, cardBefore.status, '删记录不改变任务卡状态')
+    assert.equal(cardAfter.title, cardBefore.title)
+    assert.deepEqual(await createLocalBackend().getComments(task.id), commentsBefore, '删记录不删卡片评论')
+
+    await env.exec({ action: 'delete', runId: run1 })
+    await env.exec({ action: 'delete', runId: run3 })
+    const empty = await env.exec({ action: 'status' })
+    assert.equal(empty.runs.some((run) => run.taskId === task.id), false)
+    assert.equal(readPersisted().some((run) => run.runId === run1 || run.runId === run3), false)
+    assert.equal((await createLocalBackend().getTask(task.id)).status, cardBefore.status)
+  } finally {
+    await env.cleanup()
+  }
+})
+
 test('parseReviewVerdict：只认最后一行独立的 REVIEW: PASS / CHANGES，正文引用不算', () => {
   assert.equal(parseReviewVerdict('REVIEW: PASS'), 'pass')
   assert.equal(parseReviewVerdict('审核意见...\nREVIEW：CHANGES'), 'changes')
@@ -567,6 +653,597 @@ test('会话事件按 snapshotEvents() 读取；会话从 sessions 服务移除�
   }
 })
 
+test('v0.19 缺已批准简报：独立审核 PASS 仍 scope_unverified，留在 in_review 并写范围护栏证据', async () => {
+  const env = makeEnv()
+  try {
+    const backend = createLocalBackend()
+    const task = await backend.createTask({
+      title: '未深化简报的卡',
+      description: '验收标准：运行 node --test 全部通过',
+      status: 'todo',
+    })
+    const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: true })
+    assert.equal(started.ok, true)
+    assert.equal(started.run.briefStatus, 'missing')
+    pushWorkerDone(env, started.run.sessionId, '执行完成，等待独立审核')
+    await waitFor(() => env.log.created.length === 2, { label: '自动发起独立审核' })
+    const reviewSession = env.log.created[1].sessionId
+    pushReviewDone(env, reviewSession, '独立复核通过。\nREVIEW: PASS')
+    await waitFor(async () => (await env.exec({ action: 'status', runId: started.run.runId })).run.status === 'scope_unverified', { label: '范围未核实' })
+
+    const out = await env.exec({ action: 'status', runId: started.run.runId })
+    assert.equal(out.run.status, 'scope_unverified')
+    assert.equal(out.run.briefStatus, 'missing')
+    assert.equal(out.run.scope.status, 'unverified')
+    assert.equal((await backend.getTask(task.id)).status, 'in_review', '未核实范围不能把卡片移入 done')
+    const bodies = (await backend.getComments(task.id)).map((comment) => comment.body).join('\n')
+    assert.match(bodies, /范围护栏未通过（范围未核实）/)
+    assert.match(bodies, /没有已批准的任务简报/)
+    assert.match(bodies, /不会自动移入 done/)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('v0.19 已批准简报注入 + 执行中实时进度评论 + 范围内 PASS → done', async () => {
+  const env = makeEnv({ subtaskProgressMs: 60000 })
+  try {
+    const backend = createLocalBackend()
+    const task = await seedTask({ title: '注入简报与实时进度' })
+    const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: true })
+    assert.equal(started.ok, true)
+    assert.equal(started.run.briefStatus, 'approved')
+    const workerPrompt = env.log.followups.find((item) => item.sessionId === started.run.sessionId).message.content[0].text
+    assert.match(workerPrompt, /已批准任务简报/)
+    assert.match(workerPrompt, /完成测试卡要求的功能并验证/)
+    assert.match(workerPrompt, /范围纪律/)
+
+    // 只有中间助手文本和写入调用、没有回合结束：应写入实时进度评论，但不启动审核。
+    env.send(started.run.sessionId, assistant([
+      textBlock('正在实现范围护栏并检查测试'),
+      toolCallBlock('p1', 'write', { file_path: 'lib/foo.mjs', content: 'export const ok = true' }),
+    ]))
+    await waitFor(async () => {
+      const bodies = (await backend.getComments(task.id)).map((comment) => comment.body).join('\n')
+      return bodies.includes('子任务实时进度') && bodies.includes('正在实现范围护栏并检查测试') && bodies.includes('lib/foo.mjs')
+    }, { label: '实时进度评论写入' })
+    assert.equal(env.log.created.length, 1, '中间进度不触发独立审核')
+    const progressBody = (await backend.getComments(task.id)).map((comment) => comment.body).find((body) => body.includes('子任务实时进度'))
+    assert.match(progressBody, /<!-- bao:subtask-progress run=/)
+    assert.match(progressBody, /不是最终结果/)
+
+    pushWorkerDone(env, started.run.sessionId, '执行完成：测试通过')
+    await waitFor(() => env.log.created.length === 2, { label: '独立审核会话' })
+    const reviewSession = env.log.created[1].sessionId
+    await waitFor(() => env.log.followups.some((item) => item.sessionId === reviewSession), { label: '审核提示词已发送' })
+    const reviewPrompt = env.log.followups.find((item) => item.sessionId === reviewSession).message.content[0].text
+    assert.match(reviewPrompt, /已批准任务简报/)
+    assert.match(reviewPrompt, /完成测试卡要求的功能并验证/)
+    pushReviewDone(env, reviewSession, '复核通过。\nREVIEW: PASS')
+    await waitFor(async () => (await env.exec({ action: 'status', runId: started.run.runId })).run.status === 'passed', { label: '范围内审核通过' })
+
+    const out = await env.exec({ action: 'status', runId: started.run.runId })
+    assert.equal(out.run.briefStatus, 'approved')
+    assert.equal(out.run.scope.status, 'ok')
+    assert.ok(out.run.scope.checked >= 1)
+    assert.equal((await backend.getTask(task.id)).status, 'done')
+    const bodies = (await backend.getComments(task.id)).map((comment) => comment.body).join('\n')
+    assert.match(bodies, /执行进度/)
+    assert.match(bodies, /独立审核结论：通过/)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('v0.20 实时进度：纯计数/命令滚动不刷评论，新文本或真实写入才追加', async () => {
+  const env = makeEnv({ subtaskProgressMs: 0 })
+  try {
+    const backend = createLocalBackend()
+    const task = await seedTask({ title: '实时进度去重' })
+    const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: false })
+    assert.equal(started.ok, true)
+    const runId = started.run.runId
+    const sessionId = started.run.sessionId
+    const progressBodies = async () => (await backend.getComments(task.id))
+      .map((comment) => comment.body)
+      .filter((body) => body.includes('子任务实时进度'))
+
+    env.send(sessionId, assistant([toolCallBlock('p1', 'shell', { command: 'node -v' })]))
+    await waitFor(async () => {
+      const bodies = await progressBodies()
+      return bodies.length === 1 && bodies[0].includes('最近调用工具：`shell`')
+    }, { label: '首次无文本进度评论' })
+
+    // 仅助手消息/工具调用计数增长、命令滚动：liveProgress 要更新，评论不能增加。
+    env.send(sessionId, assistant([toolCallBlock('p2', 'shell', { command: 'node -p 1+1' })]))
+    await waitFor(async () => {
+      const out = await env.exec({ action: 'status', runId })
+      return out.run.liveProgress?.toolCalls === 2
+    }, { label: 'liveProgress 刷新到 2 次工具调用' })
+    assert.equal((await progressBodies()).length, 1, '纯计数/命令滚动不追加评论')
+    const mid = await env.exec({ action: 'status', runId })
+    assert.equal(mid.run.progressComments, 1)
+
+    // 新的非空助手文本是阶段变化，应追加。
+    env.send(sessionId, assistant([textBlock('进入验证阶段'), toolCallBlock('p3', 'shell', { command: 'node --test' })]))
+    await waitFor(async () => {
+      const bodies = await progressBodies()
+      return bodies.length === 2 && bodies.some((body) => body.includes('进入验证阶段'))
+    }, { label: '新文本进度评论' })
+
+    // 已有文本后继续滚命令：不重复贴同一段文本。
+    env.send(sessionId, assistant([toolCallBlock('p4', 'shell', { command: 'echo still running' })]))
+    await waitFor(async () => {
+      const out = await env.exec({ action: 'status', runId })
+      return out.run.liveProgress?.toolCalls === 4
+    }, { label: 'liveProgress 刷新到 4 次工具调用' })
+    assert.equal((await progressBodies()).length, 2)
+
+    // 新的真实写入目标是产物里程碑，应追加。
+    env.send(sessionId, assistant([toolCallBlock('p5', 'write', { file_path: 'lib/new-file.mjs', content: 'export const ok = true' })]))
+    await waitFor(async () => {
+      const bodies = await progressBodies()
+      return bodies.length === 3 && bodies.some((body) => body.includes('lib/new-file.mjs'))
+    }, { label: '新文件进度评论' })
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('v0.19 写入越界：PASS 变 review_error 且留在 in_review；更新已批准 writeScopes 后重审通过', async () => {
+  const env = makeEnv({ subtaskProgressMs: 60000 })
+  try {
+    const backend = createLocalBackend()
+    const task = await seedTask({ title: '越界改动的卡' })
+    await backend.addComment(task.id, [
+      '<!-- dsh-brief:v1 -->',
+      '用户修订简报：只在 src/ 内改动。',
+      '```json',
+      JSON.stringify({
+        goal: '只在 src 内实现范围护栏',
+        deliverables: ['src 内实现'],
+        acceptance: ['node --test 全部通过'],
+        writeScopes: ['src/'],
+      }, null, 2),
+      '```',
+    ].join('\n'))
+    await backend.addComment(task.id, '用户批准放行：按修订简报执行。')
+
+    const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: true })
+    assert.equal(started.ok, true)
+    assert.equal(started.run.briefStatus, 'approved')
+    assert.deepEqual(started.run.writeScopes, ['src/'])
+    pushWorkerDone(env, started.run.sessionId, '执行完成：写入了 lib/foo.mjs')
+    await waitFor(() => env.log.created.length === 2, { label: '独立审核会话' })
+    const reviewSession = env.log.created[1].sessionId
+    pushReviewDone(env, reviewSession, '独立复核通过。\nREVIEW: PASS')
+    await waitFor(async () => (await env.exec({ action: 'status', runId: started.run.runId })).run.status === 'review_error', { label: '越界拦截' })
+
+    const out = await env.exec({ action: 'status', runId: started.run.runId })
+    assert.equal(out.run.status, 'review_error')
+    assert.equal(out.run.scope.status, 'violation')
+    assert.equal(out.run.scope.violations[0].path, 'lib/foo.mjs')
+    assert.equal(out.run.scope.violations[0].reason, 'outside_write_scopes')
+    assert.match(out.run.error, /不在已批准 writeScopes 内/)
+    assert.equal((await backend.getTask(task.id)).status, 'in_review')
+    let bodies = (await backend.getComments(task.id)).map((comment) => comment.body).join('\n')
+    assert.match(bodies, /范围护栏未通过（检测到越界）/)
+    assert.match(bodies, /lib\/foo\.mjs/)
+    assert.match(bodies, /保留在 in_review/)
+
+    // 用户补充批准扩大 writeScopes 后手动重审，同一执行证据通过范围核对。
+    await backend.addComment(task.id, [
+      '<!-- dsh-brief:v1 -->',
+      '用户修订简报：允许在项目工作区内改动。',
+      '```json',
+      JSON.stringify({
+        goal: '在项目工作区内实现范围护栏',
+        deliverables: ['实现与测试'],
+        acceptance: ['node --test 全部通过'],
+        writeScopes: ['.'],
+      }, null, 2),
+      '```',
+    ].join('\n'))
+    await backend.addComment(task.id, '用户批准放行：按最新简报执行。')
+    const retried = await env.exec({ action: 'review', runId: started.run.runId })
+    assert.equal(retried.ok, true)
+    assert.equal(retried.run.status, 'reviewing')
+    const reviewSession2 = env.log.created[2].sessionId
+    pushReviewDone(env, reviewSession2, '复核通过。\nREVIEW: PASS')
+    await waitFor(async () => (await env.exec({ action: 'status', runId: started.run.runId })).run.status === 'passed', { label: '补充批准后重审通过' })
+    const finalOut = await env.exec({ action: 'status', runId: started.run.runId })
+    assert.equal(finalOut.run.scope.status, 'ok')
+    assert.deepEqual(finalOut.run.writeScopes, ['.'])
+    assert.equal((await backend.getTask(task.id)).status, 'done')
+    bodies = (await backend.getComments(task.id)).map((comment) => comment.body).join('\n')
+    assert.match(bodies, /独立审核结论：通过/)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('v0.19 归档：超过 50 条记录只归档最旧的已暂停 run，保留最新；重复 status 不重复归档', async () => {
+  const env = makeEnv({ subtaskPollMs: 60000 })
+  try {
+    const archiveFile = join(SANDBOX, 'storages', 'dsh-bao', 'subtasks-archive.jsonl')
+    const before = await env.exec({ action: 'status' })
+    const beforeTotal = Number(/当前共记录 (\d+)/.exec(before.summary)[1])
+    const archivedBefore = before.archive.count
+    const created = []
+    for (let i = 0; i < 51; i += 1) {
+      const task = await seedTask({ title: '归档测试卡 ' + i })
+      const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: false })
+      assert.equal(started.ok, true)
+      const paused = await env.exec({ action: 'pause', runId: started.run.runId, reason: '归档测试' })
+      assert.equal(paused.run.status, 'paused')
+      created.push(started.run.runId)
+    }
+
+    const first = await env.exec({ action: 'status' })
+    const expectedArchived = archivedBefore + beforeTotal + 51 - 50
+    assert.equal(first.archive.count, expectedArchived)
+    const archived = readArchivedRuns(archiveFile)
+    assert.equal(archived.length, expectedArchived)
+    assert.ok(archived.some((run) => run.runId === created[0]))
+    assert.equal(archived.at(-1).runId, created[0], '最旧的当次运行应最后追加进归档')
+    assert.ok(first.runs.every((run) => run.runId !== created[0]))
+    assert.ok(first.runs.some((run) => run.runId === created[50]))
+
+    const second = await env.exec({ action: 'status' })
+    assert.equal(second.archive.count, expectedArchived)
+    assert.equal(readArchivedRuns(archiveFile).length, expectedArchived)
+    assert.ok(second.runs.some((run) => run.runId === created[50]))
+    const stats = archiveStats(archiveFile)
+    assert.equal(stats.count, expectedArchived)
+    assert.equal(typeof stats.lastArchivedAt, 'string')
+  } finally {
+    await env.cleanup()
+  }
+})
+
 test.after(() => {
   rmSync(SANDBOX, { recursive: true, force: true })
+})
+
+test('超时自动续跑：从断点继续，达到上限后停止，不无限重试', async () => {
+  const env = makeEnv({ subtaskTimeoutAutoContinue: true, subtaskTimeoutMaxContinuations: 1, subtaskTimeoutContinueDelayMs: 30 })
+  try {
+    const task = await seedTask({ title: '分阶段续跑的卡' })
+    const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: false, timeoutSeconds: 0.12 })
+    env.send(started.run.sessionId, assistant([textBlock('阶段小结：已完成探查，改了 a.mjs，下一步改 b.mjs')]))
+
+    await waitFor(() => env.log.created.length === 2, { label: '自动续跑启动第二个会话' })
+    const secondSession = env.log.created[1].sessionId
+    const prompt = env.log.followups.find((item) => item.sessionId === secondSession).message.content[0].text
+    assert.match(prompt, /分阶段推进/)
+    assert.match(prompt, /超时续跑/)
+    assert.match(prompt, /第 1 次自动续跑/)
+    assert.match(prompt, /阶段小结：已完成探查/)
+
+    const first = (await env.exec({ action: 'status', runId: started.run.runId })).run
+    assert.equal(first.status, 'timed_out')
+    assert.equal(first.timeoutContinuePending, false)
+    assert.match(first.error, /已自动续跑/)
+
+    const all = await env.exec({ action: 'status' })
+    assert.equal(all.runs.filter((run) => run.taskId === task.id).length, 2)
+    const second = all.runs.find((run) => run.sessionId === secondSession)
+    assert.equal(second.attempt, 2)
+    assert.equal(second.timeoutContinuations, 1)
+    assert.equal(second.autoContinuedFrom, started.run.runId)
+
+    await waitFor(async () => {
+      const current = (await env.exec({ action: 'status', runId: second.runId })).run
+      return current.status === 'timed_out' && current.timeoutContinuePending === false
+    }, { label: '第二次超时且不再续跑' })
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 160))
+    assert.equal(env.log.created.length, 2, '达到自动续跑上限后不应再启动第三个会话')
+
+    const bodies = (await createLocalBackend().getComments(task.id)).map((comment) => comment.body).join('\n')
+    assert.match(bodies, /计划：将在 .*自动从断点续跑/)
+    assert.match(bodies, /已达自动续跑上限/)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('超时等待自动续跑期间 pause：取消等待中的续跑，不再新建会话', async () => {
+  const env = makeEnv({ subtaskTimeoutAutoContinue: true, subtaskTimeoutMaxContinuations: 2, subtaskTimeoutContinueDelayMs: 250 })
+  try {
+    const task = await seedTask({ title: '暂停取消续跑的卡' })
+    const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: false, timeoutSeconds: 0.06 })
+    await waitFor(async () => {
+      const run = (await env.exec({ action: 'status', runId: started.run.runId })).run
+      return run.status === 'timed_out' && run.timeoutContinuePending === true
+    }, { label: '等待自动续跑' })
+
+    const paused = await env.exec({ action: 'pause', runId: started.run.runId })
+    assert.equal(paused.canceledAutoContinue, true)
+    assert.equal(paused.run.timeoutContinuePending, false)
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 360))
+    assert.equal(env.log.created.length, 1)
+    const final = (await env.exec({ action: 'status', runId: started.run.runId })).run
+    assert.equal(final.status, 'timed_out')
+    assert.match(final.error, /自动续跑已取消/)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('超时等待自动续跑期间手动 rerun：取消旧续跑，不重复起会话', async () => {
+  const env = makeEnv({ subtaskTimeoutAutoContinue: true, subtaskTimeoutMaxContinuations: 2, subtaskTimeoutContinueDelayMs: 250 })
+  try {
+    const task = await seedTask({ title: '手动重跑取消续跑的卡' })
+    const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: false, timeoutSeconds: 0.06 })
+    await waitFor(async () => {
+      const run = (await env.exec({ action: 'status', runId: started.run.runId })).run
+      return run.status === 'timed_out' && run.timeoutContinuePending === true
+    }, { label: '等待自动续跑' })
+
+    const rerun = await env.exec({ action: 'rerun', task: task.identifier, timeoutSeconds: 5, autoReview: false })
+    assert.equal(rerun.ok, true)
+    assert.equal(rerun.run.attempt, 2)
+    assert.equal(rerun.run.timeoutContinuations, 0)
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 360))
+    assert.equal(env.log.created.length, 2)
+    const first = (await env.exec({ action: 'status', runId: started.run.runId })).run
+    assert.match(first.error, /自动续跑已取消/)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('持久化保留超时续跑计数与来源运行', async () => {
+  const { serializeRun, loadPersistedRuns } = await import('../lib/subtask-store.mjs')
+  const { writeFileSync } = await import('node:fs')
+  const payload = serializeRun({
+    runId: 'sub-x',
+    taskId: 't1',
+    taskIdentifier: 'T-1',
+    taskTitle: '续跑持久化',
+    cwd: SANDBOX,
+    mode: 'standard',
+    preset: 'standard',
+    timeoutMs: 60000,
+    timeoutMinutes: 1,
+    timeoutContinuations: 2,
+    autoContinuedFrom: 'sub-prev',
+    autoContinuationCanceled: false,
+    autoContinuationDueAt: 123456789,
+    attempt: 3,
+    autoReview: false,
+    createdAt: 1,
+    status: 'timed_out',
+    warnings: [],
+    corrections: [],
+  })
+  assert.equal(payload.timeoutContinuations, 2)
+  assert.equal(payload.autoContinuedFrom, 'sub-prev')
+  assert.equal(payload.autoContinuationCanceled, false)
+  assert.equal(payload.autoContinuationDueAt, 123456789)
+  const file = join(SANDBOX, 'roundtrip-subtasks.json')
+  writeFileSync(file, JSON.stringify({ version: 1, runs: [payload] }), 'utf8')
+  const runs = new Map()
+  const runsByTask = new Map()
+  const emitted = new Map()
+  loadPersistedRuns(file, { runs, runsByTask, emitted, defaultReviewTimeoutMs: 1000 })
+  const restored = runs.get('sub-x')
+  assert.equal(restored.timeoutContinuations, 2)
+  assert.equal(restored.autoContinuedFrom, 'sub-prev')
+  assert.equal(restored.autoContinuationCanceled, false)
+  assert.equal(restored.autoContinuationDueAt, 123456789)
+})
+
+test('超时等待自动续跑时插件重载：按落盘到期时间恢复，不误标取消', async () => {
+  const delayMs = 500
+  const env1 = makeEnv({ subtaskTimeoutAutoContinue: true, subtaskTimeoutMaxContinuations: 1, subtaskTimeoutContinueDelayMs: delayMs })
+  let env2 = null
+  try {
+    const task = await seedTask({ title: '重载后继续的卡' })
+    const started = await env1.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: false, timeoutSeconds: 0.06 })
+    env1.send(started.run.sessionId, assistant([textBlock('阶段小结：重载前已完成探查，下一步改 b.mjs')]))
+    await waitFor(async () => {
+      const run = (await env1.exec({ action: 'status', runId: started.run.runId })).run
+      return run.status === 'timed_out' && run.timeoutContinuePending === true
+    }, { label: '等待重载前的自动续跑' })
+
+    await env1.cleanup()
+    const persisted = JSON.parse(readFileSync(join(SANDBOX, 'storages', 'dsh-bao', 'subtasks.json'), 'utf8'))
+    const saved = persisted.runs.find((run) => run.runId === started.run.runId)
+    assert.ok(saved, '重载前运行记录应已落盘')
+    assert.equal(saved.status, 'timed_out')
+    assert.equal(saved.autoContinuationCanceled, false)
+    assert.ok(Number.isFinite(saved.autoContinuationDueAt), '等待中的到期时间应随记录落盘')
+    assert.equal(env1.log.created.length, 1)
+
+    env2 = makeEnv({ subtaskTimeoutAutoContinue: true, subtaskTimeoutMaxContinuations: 1, subtaskTimeoutContinueDelayMs: delayMs })
+    await waitFor(() => env2.log.created.length === 1, { label: '重载后自动恢复等待中的续跑' })
+    const resumedPrompt = env2.log.followups.find((item) => item.sessionId === env2.log.created[0].sessionId).message.content[0].text
+    assert.match(resumedPrompt, /第 1 次自动续跑/)
+    assert.match(resumedPrompt, /阶段小结：重载前已完成探查/)
+
+    const resumed = (await env2.exec({ action: 'status', task: task.identifier })).run
+    assert.equal(resumed.status, 'running')
+    assert.equal(resumed.attempt, 2)
+    assert.equal(resumed.autoContinuedFrom, started.run.runId)
+    const old = (await env2.exec({ action: 'status', runId: started.run.runId })).run
+    assert.equal(old.status, 'timed_out')
+    assert.equal(old.timeoutContinuePending, false)
+    assert.match(old.error, /已自动续跑/)
+  } finally {
+    if (env2 !== null) await env2.cleanup()
+  }
+})
+
+// ── v0.21：真子智能体并行编排 / 父回合 yield 不算完成 / 时限收紧 ──
+
+const { analyzeSubagents } = await import('../lib/subtask-parallel.mjs')
+const { buildWorkerPrompt: buildPromptForTest, DEFAULT_TIMEOUT_MINUTES: DEFAULT_T_MIN, MAX_TIMEOUT_MS: MAX_T_MS, MAX_AUTO_CONTINUATIONS: MAX_AUTO_C, resolveTimeoutMs: resolveT } = await import('../lib/subtask-render.mjs')
+
+const toolResult = (toolCallId, payload) => ({
+  type: 'tool/result',
+  data: { message: { isError: false, toolCallId, content: [{ type: 'text', text: typeof payload === 'string' ? payload : JSON.stringify(payload) }] } },
+})
+const settledNotice = (name, stopReason = 'completed', text = '') => ({
+  type: 'user/message',
+  data: {
+    source: { kind: 'subagent-settled', stopReason },
+    message: { content: [{ type: 'text', text: text === '' ? 'Background subagent ' + name + ' settled (' + stopReason + ').' : text }] },
+  },
+})
+const parallelCalls = () => assistant([
+  toolCallBlock('call-alpha', 'subagent', { name: 'alpha', prompt: '调研模块 A' }),
+  toolCallBlock('call-beta', 'subagent_fork', { name: 'beta', prompt: '实现模块 B' }),
+])
+
+test('analyzeSubagents：并行激活、逐个结算、父回合 yield 与新回合处理结算通知', () => {
+  const events = [
+    parallelCalls(),
+    toolResult('call-alpha', { kind: 'activation', name: 'alpha' }),
+    toolResult('call-beta', { kind: 'activation', name: 'beta' }),
+    assistant([textBlock('已同时派出两个子智能体，等它们结算后汇总。')]),
+    turnEnd('completed'), // 父回合 yield
+  ]
+  const yielded = analyzeSubagents(events)
+  assert.equal(yielded.started, 2)
+  assert.equal(yielded.settled, 0)
+  assert.deepEqual(yielded.active, ['alpha', 'beta'])
+  assert.equal(yielded.waitingForSubagents, true, '子智能体仍活跃时父回合结束不能算完成')
+
+  events.push(settledNotice('alpha', 'completed'))
+  const oneDone = analyzeSubagents(events)
+  assert.deepEqual(oneDone.active, ['beta'])
+  assert.equal(oneDone.settled, 1)
+  assert.equal(oneDone.waitingForSubagents, true, '还有一个在跑')
+
+  events.push(settledNotice('beta', 'error'))
+  const allSettledLate = analyzeSubagents(events)
+  assert.deepEqual(allSettledLate.active, [])
+  assert.equal(allSettledLate.settled, 2)
+  assert.equal(allSettledLate.failed, 1, 'stopReason=error 计为失败')
+  assert.equal(allSettledLate.waitingForSubagents, true, '结算通知晚于父回合结束，必须等父回合新开一轮处理')
+
+  events.push(assistant([textBlock('汇总：alpha 完成，beta 失败，已跳过 beta 相关部分。')]), turnEnd('completed'))
+  const processed = analyzeSubagents(events)
+  assert.equal(processed.waitingForSubagents, false, '父回合处理完结算后才是真完成')
+  assert.equal(processed.failed, 1)
+
+  // send_message 续聊已结算的子智能体会重新激活，之后还要再等一次结算与父回合处理。
+  events.push(
+    assistant([toolCallBlock('call-resume', 'send_message', { agent: 'alpha', message: '补一个对比实验' })]),
+    toolResult('call-resume', { ok: true }),
+  )
+  const resumed = analyzeSubagents(events)
+  assert.deepEqual(resumed.active, ['alpha'])
+  assert.equal(resumed.resumed, 1)
+  assert.equal(resumed.waitingForSubagents, true)
+
+  events.push(settledNotice('alpha', 'completed'), assistant([textBlock('补充实验结果已合并。')]), turnEnd('completed'))
+  assert.equal(analyzeSubagents(events).waitingForSubagents, false)
+})
+
+test('analyzeSubagents：兼容渲染文本启动结果，识别不了的结算通知不吞掉等待态', () => {
+  const events = [
+    assistant([toolCallBlock('c1', 'subagent', { name: 'gamma' })]),
+    toolResult('c1', 'started subagent gamma'),
+    assistant([toolCallBlock('c2', 'subagent', { name: 'delta' })]),
+    toolResult('c2', JSON.stringify({ kind: 'activation', name: 'delta' })),
+  ]
+  const started = analyzeSubagents(events)
+  assert.deepEqual(started.active, ['gamma', 'delta'])
+  assert.equal(started.started, 2)
+
+  events.push(turnEnd('completed'), { type: 'user/message', data: { source: { kind: 'subagent-settled', stopReason: 'completed' }, message: { content: [{ type: 'text', text: 'Something settled.' }] } } })
+  const unknown = analyzeSubagents(events)
+  assert.deepEqual(unknown.active, ['gamma', 'delta'], '多个子智能体并行时，认不出是谁的结算通知不能误结掉任何一个')
+  assert.equal(unknown.settled, 0)
+  assert.equal(unknown.unmatchedSettlements, 1)
+  assert.equal(unknown.waitingForSubagents, true)
+})
+
+test('并行子智能体：父回合 yield 后不起审核，等全部结算且父回合汇总后才进 in_review 与审核', async () => {
+  const env = makeEnv({ subtaskAutoReview: true })
+  try {
+    const task = await seedTask({ title: '并行子智能体的卡' })
+    const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX })
+    const sessionId = started.run.sessionId
+    const prompt = env.log.followups.find((item) => item.sessionId === sessionId).message.content[0].text
+    assert.match(prompt, /并行拆解与子智能体编排/)
+    assert.match(prompt, /同一条助手消息里同时发出多个/)
+    assert.match(prompt, /subagent_fork/)
+    assert.match(prompt, /超时预算：20 分钟/)
+
+    env.send(
+      sessionId,
+      parallelCalls(),
+      toolResult('call-alpha', { kind: 'activation', name: 'alpha' }),
+      toolResult('call-beta', { kind: 'activation', name: 'beta' }),
+      assistant([textBlock('已同时派出 alpha 与 beta，等它们结算后汇总。')]),
+      turnEnd('completed'),
+    )
+    await waitFor(async () => (await env.exec({ action: 'status', runId: started.run.runId })).run.waitingForSubagents === true, { label: '等待子智能体等待态' })
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 90))
+    let run = (await env.exec({ action: 'status', runId: started.run.runId })).run
+    assert.equal(run.status, 'running', '父回合 yield 后保持 running')
+    assert.equal(run.waitingForSubagents, true)
+    assert.equal(env.log.created.length, 1, '子智能体还活跃时不能启动审核会话')
+    assert.equal((await createLocalBackend().getTask(task.id)).status, 'in_progress')
+
+    env.send(sessionId, settledNotice('alpha', 'completed'))
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 90))
+    run = (await env.exec({ action: 'status', runId: started.run.runId })).run
+    assert.equal(run.status, 'running', '只剩一个仍在跑也不能完成')
+    assert.equal(env.log.created.length, 1)
+
+    // beta 在父回合 yield 之后才结算：通知晚于最后一次 turn/end，必须等父回合新开一轮处理。
+    env.send(sessionId, settledNotice('beta', 'error'))
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 90))
+    run = (await env.exec({ action: 'status', runId: started.run.runId })).run
+    assert.equal(run.status, 'running', '结算通知未被父回合处理前不能完成')
+    assert.equal(env.log.created.length, 1)
+
+    env.send(
+      sessionId,
+      assistant([textBlock('汇总：alpha 完成，beta 失败，已跳过 beta 相关部分并说明影响。')]),
+      turnEnd('completed'),
+    )
+    await waitFor(() => env.log.created.length === 2, { label: '全部结算并汇总后才启动独立审核会话' })
+    await waitFor(async () => (await env.exec({ action: 'status', runId: started.run.runId })).run.status === 'reviewing', { label: '进入审核中' })
+    run = (await env.exec({ action: 'status', runId: started.run.runId })).run
+    assert.equal(run.waitingForSubagents, false)
+    assert.equal(env.log.created[1].meta.agentPreset, 'bao', '审核由独立只读审核会话执行')
+    assert.equal((await createLocalBackend().getTask(task.id)).status, 'in_review')
+    const bodies = (await createLocalBackend().getComments(task.id)).map((comment) => comment.body).join('\n')
+    assert.match(bodies, /子智能体（实测事件）：启动 2 次 · 已结算 2 个（其中异常\/失败 1 个）/)
+    assert.match(bodies, /`alpha`：已结算（completed）/)
+    assert.match(bodies, /`beta`：已结算（error）/)
+    assert.match(bodies, /汇总：alpha 完成，beta 失败/)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('时限收紧：默认 20 分钟、单次硬上限 2 小时、自动续跑最多 2 次', async () => {
+  assert.equal(DEFAULT_T_MIN, 20)
+  assert.equal(MAX_T_MS, 2 * 60 * 60 * 1000)
+  assert.equal(MAX_AUTO_C, 2)
+  assert.equal(resolveT({ timeoutMinutes: 1 }, 20 * 60 * 1000), 60000)
+  assert.equal(resolveT({ timeoutMinutes: 99999 }, 20 * 60 * 1000), MAX_T_MS, '单次预算被夹到 2 小时')
+  assert.equal(resolveT({ timeoutSeconds: 999999 }, 20 * 60 * 1000), MAX_T_MS)
+
+  // 开始事件的摘要里直接能看到默认预算；工具 schema 也写明默认与上限。
+  const env = makeEnv({ subtaskAutoReview: false })
+  try {
+    const task = await seedTask({ title: '默认时限的卡' })
+    const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX })
+    assert.equal(started.run.timeoutMs, 20 * 60 * 1000)
+    assert.match(started.summary, /超时 20 分钟/)
+    const schema = env.tool.parameters.properties
+    assert.match(schema.timeoutMinutes.description, /默认 20 分钟/)
+    assert.match(schema.timeoutMinutes.description, /硬上限 2 小时/)
+    const over = await env.exec({ action: 'status' })
+    assert.equal(over.runs[0].timeoutMs, 20 * 60 * 1000)
+  } finally {
+    await env.cleanup()
+  }
 })
