@@ -16,6 +16,7 @@
 
 import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -80,16 +81,17 @@ function textFile(file) {
 {
   const pkg = JSON.parse(textFile('package.json'))
   const declared = pkg.engines?.dsh
-  const run = spawnSync('dsh', ['--version'], { encoding: 'utf8', shell: true, timeout: 20_000 })
-  const runtime = String(run.stdout ?? '').trim()
+  const detected = detectRuntime()
+  const runtime = detected.version
+  const source = detected.source
   if (runtime === '') {
-    record('warn', 'engines', '无法读取 dsh --version，跳过比对')
+    record('warn', 'engines', '无法读取运行时版本（DSH_RUNTIME_VERSION / 桌面运行时描述 / dsh --version 都不可用），跳过比对')
   } else if (typeof declared !== 'string' || declared === '') {
-    record('warn', 'engines', 'package.json 未声明 engines.dsh；运行时 dsh=' + runtime + '，建议声明 ">=0.1.1-rc.2 <0.1.2-0"')
+    record('warn', 'engines', 'package.json 未声明 engines.dsh；运行时 dsh=' + runtime + '（' + source + '），建议声明 ">=0.3.0-rc.4 <0.4.0-0"')
   } else if (satisfies(declared, runtime)) {
-    record('pass', 'engines', 'dsh=' + runtime + ' 满足 ' + declared)
+    record('pass', 'engines', 'dsh=' + runtime + '（' + source + '）满足 ' + declared)
   } else {
-    record('fail', 'engines', 'dsh=' + runtime + ' 不满足 ' + declared)
+    record('fail', 'engines', 'dsh=' + runtime + '（' + source + '）不满足 ' + declared)
   }
 }
 
@@ -186,6 +188,64 @@ function collect(dir, out) {
     const st = statSync(full)
     if (st.isDirectory()) collect(full, out)
     else out.push(full)
+  }
+}
+
+function detectRuntime() {
+  const override = String(process.env.DSH_RUNTIME_VERSION ?? '').trim().replace(/^v/i, '')
+  if (override !== '') return { version: override, source: '环境变量 DSH_RUNTIME_VERSION' }
+
+  const installed = readPackageVersion(process.env.DSH_INSTALL_DIR)
+  if (installed !== '') return { version: installed, source: 'DSH_INSTALL_DIR/package.json' }
+
+  // 在 DSH 会话里优先信当前桌面运行时描述，避免 PATH 上残留的旧 dsh CLI 误报。
+  // CI 等非 DSH 环境没有 DSH_HOME，会直接回退到 dsh --version。
+  if (process.env.DSH_SHELL === '1' || process.env.DSH_HOME) {
+    const descriptor = readRuntimeDescriptor()
+    if (descriptor !== '') return { version: descriptor, source: '桌面运行时 runtime.json' }
+  }
+
+  try {
+    const run = spawnSync('dsh', ['--version'], {
+      encoding: 'utf8',
+      shell: process.platform === 'win32',
+      timeout: 20_000,
+    })
+    const match = String(run.stdout ?? '').trim().match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/)
+    if (match !== null) return { version: match[0], source: 'dsh --version' }
+  } catch {
+    // 没装 CLI 时继续下面的兜底
+  }
+
+  const descriptor = readRuntimeDescriptor()
+  if (descriptor !== '') return { version: descriptor, source: '桌面运行时 runtime.json' }
+  return { version: '', source: '未找到' }
+}
+
+function validVersion(value) {
+  return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(value)
+}
+
+function readPackageVersion(dir) {
+  const root = String(dir ?? '').trim()
+  if (root === '') return ''
+  try {
+    const parsed = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
+    const version = String(parsed?.version ?? '').trim().replace(/^v/i, '')
+    return validVersion(version) ? version : ''
+  } catch {
+    return ''
+  }
+}
+
+function readRuntimeDescriptor() {
+  const home = String(process.env.DSH_HOME ?? '').trim() || path.join(homedir(), '.dsh')
+  try {
+    const parsed = JSON.parse(readFileSync(path.join(home, 'dsh-runtimes', 'dsh-primary-runtime', 'runtime.json'), 'utf8'))
+    const version = String(parsed?.desktopVersion ?? '').trim().replace(/^v/i, '')
+    return validVersion(version) ? version : ''
+  } catch {
+    return ''
   }
 }
 

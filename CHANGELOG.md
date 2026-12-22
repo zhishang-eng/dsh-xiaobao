@@ -2,6 +2,21 @@
 
 本项目遵循语义化版本；日期为本地日期（Asia/Shanghai）。
 
+## [0.23.1] - 2026-12-22
+
+### Changed
+
+- `engines.dsh` 更新为 `>=0.3.0-rc.4 <0.4.0-0`，解除 DSH Desktop 0.3.0-rc.4 对本地 link 插件的 `incompatible-version` 拦截；`package.json`、`lib/index.mjs` 的 VERSION 与健康接口测试同步升到 `0.23.1`。
+- `verify.mjs` 读取真实运行时版本：优先 `DSH_RUNTIME_VERSION`，其次 `DSH_INSTALL_DIR/package.json` 与 DSH 会话的桌面运行时 `runtime.json`（`desktopVersion`），最后回退 `dsh --version`；建议范围同步更新。
+
+### Fixed
+
+- 企微连接升级重载后因 `wecomAllowUsers` 为空被 `missing-allowlist` 拦截的问题：在桌面 profile 配置允许的企微用户 ID 后恢复 `online`（本机配置，不入库）。
+
+### Verified
+
+- Windows 真实 DSH Desktop 0.3.0-rc.4 热重载 v0.23.1：`bao_selfcheck` 通过（存储 9 组件健康、wecom online）；`node verify.mjs` 与 `node scripts/release-check.mjs` 结果见 README「兼容性与发布」。
+
 ## [0.23.0] - 2026-12-22
 
 ### Added

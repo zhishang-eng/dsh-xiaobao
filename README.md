@@ -30,7 +30,7 @@
 
 本仓库已是一个 DSH bundle。先取得插件目录，二选一：
 
-- 下载 [v0.23.0 Release 附件 dsh-xiaobao-0.23.0.tgz](https://github.com/zhishang-eng/dsh-xiaobao/releases/download/v0.23.0/dsh-xiaobao-0.23.0.tgz)，解压到任意目录；
+- 下载 [v0.23.1 Release 附件 dsh-xiaobao-0.23.1.tgz](https://github.com/zhishang-eng/dsh-xiaobao/releases/download/v0.23.1/dsh-xiaobao-0.23.1.tgz)，解压到任意目录；
 - 或 `git clone https://github.com/zhishang-eng/dsh-xiaobao.git`。
 
 发布附件只包含运行所需文件（`lib/`、`locale/`、`icon.svg`、`cordis.patch.yml`、`README.md`、`CHANGELOG.md`、`LICENSE`、`scripts/bao-backup.mjs`）；测试、出厂检验与发布脚本只保留在源码仓库中。
@@ -51,17 +51,20 @@ plugin_manager set_plugin target=include:bao enabled=true
 
 装好后执行 `plugin_manager set_plugin target=include:bao enabled=false` 再 `enabled=true` 重载插件（或重启 DSH）使新工具、路由与 preset 生效；面板本身刷新页面即可。
 
-## 兼容性与发布（v0.23）
+## 兼容性与发布（v0.23.1）
 
 ### DSH 兼容矩阵
 
-| DSH 版本 | 状态 | 验证环境 | 依据 |
+| DSH 版本 | 状态 | 验证环境 / 依据 |
 |---|---|---|---|
-| `0.1.1-rc.2` | ✅ 已验证 | Windows / Node 22.23.1 / npm 10.9.8（2026-12-22） | `node verify.mjs` 全绿；`npm run release:tag` 从干净检出打包、解包注册冒烟与 SHA256 校验通过 |
-| `< 0.1.1-rc.2` | ❌ 不支持 | — | `engines.dsh` 下限 |
-| `>= 0.1.2`（含 0.1.2 预发布） | ⏳ 未验证，暂不支持 | — | `engines.dsh` 上限 `<0.1.2-0`；升级宿主后先跑完整 verify 与安装冒烟，再把新版本加入矩阵并放宽上限 |
+| `0.3.0-rc.4` | ✅ 已验证 | Windows / DSH Desktop 0.3.0-rc.4（2026-12-22）：`plugin_manager set_bundle` 热重载成功；`bao_selfcheck` 返回 v0.23.1；`node verify.mjs` 7 项通过；`node scripts/release-check.mjs` 静态门禁通过；企微长连接 online |
+| `< 0.3.0-rc.4` | ❌ 不支持 | `engines.dsh` 下限 |
+| `0.3.0-rc.5` 至 `0.3.0`（含其它 0.3.0 预发布/正式版） | ⚠️ 引擎范围允许但未实测 | 升级宿主后先跑 `node verify.mjs` 与真实加载冒烟，再更新本矩阵 |
+| `0.4.0` 系列（含预发布） | ❌ 不支持 | `engines.dsh` 上限 `<0.4.0-0` |
 
-CI 在 Ubuntu 与 Windows、Node 22 上执行 `node verify.mjs` 与 `node scripts/release-check.mjs`（静态发布门禁），并另跑一次干净检出打包 + 解包注册/健康接口冒烟。真实 DSH CLI `0.1.1-rc.2` 的干净临时 profile 冒烟已在本机执行：`dsh plugin --profile web add <发布目录>/dsh-xiaobao-0.23.0.tgz` 成功安装并在 `dsh --profile web --dump-config` 的组合配置中出现 `bao` 与 `preset-bao` 两行。
+CI 在 Ubuntu 与 Windows、Node 22 上执行 `node verify.mjs` 与 `node scripts/release-check.mjs`（静态发布门禁），并另跑一次干净检出打包 + 解包注册/健康接口冒烟。`verify.mjs` 读取运行时版本的顺序是：`DSH_RUNTIME_VERSION` 环境变量 → `DSH_INSTALL_DIR/package.json`（可读时）→ DSH 会话内 `$DSH_HOME/dsh-runtimes/dsh-primary-runtime/runtime.json` 的 `desktopVersion` → `dsh --version`，避免被 PATH 上残留的旧 `dsh` CLI 误判。
+
+v0.23.1 的真实验证：在 Windows DSH Desktop `0.3.0-rc.4` 上，本地 link 插件经 `plugin_manager set_bundle target=dsh-xiaobao enabled=true` 热重载生效，`bao_selfcheck` 报 `v0.23.1 · 通过`、存储 9 个组件健康、企微 `online`。v0.23.1 不沿用 v0.23.0 基于旧版 `dsh` CLI `0.1.1-rc.2` 的干净临时 profile 冒烟结论；该历史结论仅属于 v0.23.0，当前 `engines.dsh` 为 `>=0.3.0-rc.4 <0.4.0-0`。
 
 ### 发布流程（维护者）
 
@@ -264,6 +267,14 @@ node --test test/board.test.mjs test/triage.test.mjs
 - 规则：**不要用 PowerShell 读写含中文的源码**，统一用编辑器 / write 工具，或 python `encoding="utf-8"`。
 
 ## 版本记录（最新在前）
+
+### v0.23.1 增量（2026-12-22）：适配 DSH Desktop 0.3.0-rc.4，解除本地 link 插件被拦截
+
+- **引擎范围**：`package.json` 的 `engines.dsh` 从 `>=0.1.1-rc.2 <0.1.2-0` 调整为 `>=0.3.0-rc.4 <0.4.0-0`；`package.json`、`lib/index.mjs` 的 `VERSION` 与健康检查测试同步升到 `0.23.1`。原因：桌面 DSH 实际运行 `0.3.0-rc.4`，旧上限 `<0.1.2-0` 让本地 link 安装被 `plugin_manager` 判为 `incompatible-version`，运行中的仍是旧内存实例 v0.20.1。
+- **运行时契约检测**：`verify.mjs` 不再只依赖 PATH 上的 `dsh --version`，优先读取 `DSH_RUNTIME_VERSION`、`DSH_INSTALL_DIR/package.json`、桌面运行时 `runtime.json.desktopVersion`，最后才回退 CLI；缺失时仍只告警。README 兼容矩阵与验证环境同步更新。
+- **真机验证（2026-12-22，Windows）**：在 DSH Desktop `0.3.0-rc.4` 上用 `plugin_manager set_bundle target=dsh-xiaobao enabled=true` 重载本地 link 插件，工具与提示词切到 v0.23.1；`bao_selfcheck` 为 `v0.23.1 · 通过`（storage 9 个组件健康、wecom online）；`node verify.mjs` 7 项通过；`node scripts/release-check.mjs` 静态门禁通过。
+- **企微白名单兼容**：v0.22+ 的 `wecomAllowUsers` 护栏要求非空白名单，否则以 `missing-allowlist` 拒绝启动。升级重载后若出现该提示，在桌面 profile 的 `bao.config.wecomAllowUsers` 填入本人的企微用户 ID（本机已配置唯一历史发送者 ID，不写入仓库）即可恢复；空名单时不默认放行任何人。
+- **已知边界**：`0.3.0-rc.5` 至 `0.3.0` 正式版在引擎范围内但尚未实测；`0.4.0` 系列未支持。v0.23.1 尚未打包 GitHub Release 附件（需提交并打 tag 后运行 `npm run release:tag`）。
 
 ### v0.23.0 增量（2026-12-22）：数据导出/导入/手工恢复与历史清理（P0-4 收尾）+ 发布工具箱（P0-5）
 
