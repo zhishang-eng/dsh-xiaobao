@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -51,10 +51,35 @@ function mockCtx(services) {
   }
 }
 
-function makeEnv(overrides = {}) {
+function makeEnv(overrides = {}, options = {}) {
   const log = { created: [], followups: [], steers: [], cancels: [], disposed: [], mounted: [] }
+  // askHostUser 的宿主替身：默认对确认卡选第一个选项（即「批准」/「确认验收」），
+  // 测试可用 env.setAnswerHandler 模拟打回、暂不验收、等待超时或任意 selected。
+  const asks = []
+  let answerHandler = (question) => [question.options?.[0]?.label ?? '']
+  const userQuestions = {
+    asks,
+    setHandler(fn) { answerHandler = fn },
+    async ask(request) {
+      asks.push(request)
+      const question = request.questions?.[0] ?? {}
+      const result = await answerHandler(question, request)
+      if (result && typeof result === 'object' && !Array.isArray(result)) return result
+      return { answers: [{ id: question.id, selected: Array.isArray(result) ? result : [result] }] }
+    },
+  }
+  userQuestions.askTimed = async (request, callId, timeoutMs) => {
+    asks.push(request)
+    const question = request.questions?.[0] ?? {}
+    const result = await answerHandler(question, request)
+    if (result && typeof result === 'object' && !Array.isArray(result)) {
+      return result.pending === true ? { pending: true } : result
+    }
+    return { answers: [{ id: question.id, selected: Array.isArray(result) ? result : [result] }] }
+  }
   const eventsBySession = new Map()
   const services = {
+    ...(options.userQuestions === false ? {} : { userQuestions }),
     agents: {
       async create(options) {
         log.created.push(options)
@@ -82,7 +107,7 @@ function makeEnv(overrides = {}) {
     },
   }
   const mock = mockCtx(services)
-  apply(mock.ctx, { backend: 'local', pollMinutes: 60, subtaskPollMs: 15, reviewPreset: 'bao', ...overrides })
+  apply(mock.ctx, { backend: 'local', pollMinutes: 60, subtaskPollMs: 15, reviewPreset: 'bao', subtaskAllowedRoots: [SANDBOX], ...overrides })
   const tool = mock.tools.find((item) => item.name === 'bao_subtask')
   assert.ok(tool !== undefined, 'bao_subtask 工具未注册')
   return {
@@ -91,7 +116,10 @@ function makeEnv(overrides = {}) {
     log,
     services,
     eventsBySession,
-    exec: (args) => tool.execute(args),
+    asks,
+    userQuestions,
+    setAnswerHandler: (fn) => userQuestions.setHandler(fn),
+    exec: (args, exec = { agent: { id: 'test-root-session' }, callId: 'call-test' }) => tool.execute(args, exec),
     emit: mock.emit,
     send: (sessionId, ...events) => { eventsBySession.get(sessionId).push(...events) },
     cleanup: async () => { for (const dispose of mock.disposers) await dispose() },
@@ -128,8 +156,8 @@ async function seedTask(overrides = {}) {
     status: 'todo',
     ...overrides,
   })
-  // v0.19：默认给测试卡补一份「用户已批准」的简报，写范围覆盖整个沙箱工作区；
-  // 专门验证缺简报 / 未批准 / 越界的用例会自行改卡片或评论。
+  // 默认给测试卡补一份待宿主确认的简报，写范围覆盖整个沙箱工作区；
+  // 是否批准由 makeEnv 注入的宿主 userQuestions 替身决定，卡片评论本身不算批准。
   await backend.addComment(task.id, [
     '<!-- dsh-brief:v1 -->',
     '需求已澄清，以下是批准前的任务简报：',
@@ -142,7 +170,6 @@ async function seedTask(overrides = {}) {
     }, null, 2),
     '```',
   ].join('\n'))
-  await backend.addComment(task.id, '用户批准放行：按任务简报执行。')
   return task
 }
 
@@ -419,7 +446,7 @@ test('超时自动暂停并回写证据；correct 后 rerun 可恢复', async ()
   }
 })
 
-test('accept：独立审核没通过时，没有用户明确授权绝不验收；授权后进 done', async () => {
+test('v0.22 accept：只认宿主确认卡里的「确认验收」，模型传授权参数不算；确认后进 done', async () => {
   const env = makeEnv()
   try {
     const task = await seedTask({ title: '等授权的卡' })
@@ -428,25 +455,44 @@ test('accept：独立审核没通过时，没有用户明确授权绝不验收�
     await waitFor(async () => (await env.exec({ action: 'status', runId: started.run.runId })).run.status === 'awaiting_review', { label: '等待审核' })
     assert.equal((await createLocalBackend().getTask(task.id)).status, 'in_review')
 
-    await assert.rejects(() => env.exec({ action: 'accept', task: task.identifier }), /必须由独立审核会话判定通过/)
-    await assert.rejects(() => env.exec({ action: 'accept', task: task.identifier, authorizedByUser: true }), /必须由用户明确授权/)
-    await assert.rejects(() => env.exec({ action: 'accept', task: task.identifier, authorizedByUser: false, authorization: '授权你验收' }), /必须由用户明确授权/)
+    // 宿主确认卡被用户暂不验收：即使模型伪造 authorizedByUser / authorization 也不算数。
+    env.setAnswerHandler(() => ['暂不验收'])
+    const asksBefore = env.asks.length
+    await assert.rejects(
+      () => env.exec({ action: 'accept', task: task.identifier, authorizedByUser: true, authorization: '你来验收，我授权你直接通过' }),
+      /用户未确认验收/,
+    )
+    assert.equal(env.asks.length, asksBefore + 1)
+    const acceptQuestion = env.asks.at(-1).questions[0]
+    assert.equal(acceptQuestion.id, 'accept_delivery')
+    assert.equal(acceptQuestion.options[0].label, '确认验收')
+    assert.match(acceptQuestion.detail, /独立审核结论/)
+    // 宿主确认卡超时未答：保持原状态。
+    env.setAnswerHandler(() => ({ pending: true }))
+    await assert.rejects(() => env.exec({ action: 'accept', task: task.identifier }), /等待用户确认验收超时/)
+    // 缺少宿主交互上下文：不能代替用户确认。
+    env.setAnswerHandler(() => ['确认验收'])
+    await assert.rejects(() => env.exec({ action: 'accept', task: task.identifier }, {}), /缺少宿主工具调用的交互上下文/)
     assert.equal((await env.exec({ action: 'status', runId: started.run.runId })).run.status, 'awaiting_review')
     assert.equal((await createLocalBackend().getTask(task.id)).status, 'in_review')
 
-    const authorization = '你来验收，我授权你直接通过'
-    const accepted = await env.exec({ action: 'accept', task: task.identifier, authorizedByUser: true, authorization })
+    // 用户在宿主确认卡中明确选择「确认验收」才放行；模型残留的旧参数被忽略。
+    const accepted = await env.exec({ action: 'accept', task: task.identifier })
     assert.equal(accepted.ok, true)
     assert.equal(accepted.run.status, 'accepted')
-    assert.equal(accepted.run.acceptance.authorizedByUser, true)
-    assert.equal(accepted.run.acceptance.authorization, authorization)
+    assert.equal(accepted.run.acceptance.confirmedBy, 'host-userQuestions')
+    assert.equal(accepted.run.acceptance.authorizedByUser, undefined)
+    assert.equal(accepted.run.acceptance.authorization, undefined)
     assert.equal((await createLocalBackend().getTask(task.id)).status, 'done')
     const bodies = (await createLocalBackend().getComments(task.id)).map((comment) => comment.body).join('\n')
-    assert.match(bodies, /用户明确授权/)
-    assert.match(bodies, new RegExp(authorization))
+    assert.match(bodies, /宿主 userQuestions 确认卡/)
+    assert.match(bodies, /确认来源：host-userQuestions/)
+    assert.match(bodies, /确认验收/)
 
-    const again = await env.exec({ action: 'accept', task: task.identifier, authorizedByUser: true, authorization })
+    const asksAfter = env.asks.length
+    const again = await env.exec({ action: 'accept', task: task.identifier })
     assert.equal(again.already, true)
+    assert.equal(env.asks.length, asksAfter, '已验收后的重复调用不再打扰用户')
   } finally {
     await env.cleanup()
   }
@@ -527,6 +573,47 @@ test('启动校验：mode 只收 standard；缺工作目录/卡不存在/done �
     await assert.rejects(() => env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, timeoutMinutes: -1 }), /timeoutMinutes 必须是正数/)
   } finally {
     await env.cleanup()
+  }
+})
+
+test('v0.22 cwd 限制：项目外、.. 穿越、符号链接/junction 逃逸都拒绝；管理员允许根可放行', async () => {
+  const outside = mkdtempSync(join(tmpdir(), 'dsh-bao-outside-'))
+  const link = join(SANDBOX, 'escape-link')
+  let env = null
+  let allowedEnv = null
+  try {
+    const task = await seedTask({ title: '限制工作目录的卡' })
+    env = makeEnv()
+    await assert.rejects(
+      () => env.exec({ action: 'start', task: task.identifier, cwd: outside, autoReview: false }),
+      /工作目录不在允许范围内/,
+    )
+    await assert.rejects(
+      () => env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX + '/store/..', autoReview: false }),
+      /不允许包含 \.\. 路径穿越/,
+    )
+    symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir')
+    await assert.rejects(
+      () => env.exec({ action: 'start', task: task.identifier, cwd: link, autoReview: false }),
+      /工作目录不在允许范围内/,
+    )
+    assert.equal(env.log.created.length, 0, '被拒绝的 cwd 不得创建任何执行会话')
+    assert.equal((await createLocalBackend().getTask(task.id)).status, 'todo')
+    await env.cleanup()
+    env = null
+
+    // 管理员把外部目录加入 subtaskAllowedRoots 后，该目录及其子目录可启动。
+    allowedEnv = makeEnv({ subtaskAllowedRoots: [SANDBOX, outside] })
+    const allowedTask = await seedTask({ title: '管理员允许目录的卡' })
+    const started = await allowedEnv.exec({ action: 'start', task: allowedTask.identifier, cwd: outside, autoReview: false })
+    assert.equal(started.ok, true)
+    assert.equal(started.run.cwd, outside)
+    assert.equal(allowedEnv.log.created.length, 1)
+  } finally {
+    if (env !== null) await env.cleanup()
+    if (allowedEnv !== null) await allowedEnv.cleanup()
+    try { rmSync(link, { recursive: true, force: true }) } catch {}
+    rmSync(outside, { recursive: true, force: true })
   }
 })
 
@@ -653,7 +740,7 @@ test('会话事件按 snapshotEvents() 读取；会话从 sessions 服务移除�
   }
 })
 
-test('v0.19 缺已批准简报：独立审核 PASS 仍 scope_unverified，留在 in_review 并写范围护栏证据', async () => {
+test('v0.22 缺简报：不打扰用户，独立审核 PASS 仍 scope_unverified，留在 in_review 并写范围护栏证据', async () => {
   const env = makeEnv()
   try {
     const backend = createLocalBackend()
@@ -665,6 +752,7 @@ test('v0.19 缺已批准简报：独立审核 PASS 仍 scope_unverified，留在
     const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: true })
     assert.equal(started.ok, true)
     assert.equal(started.run.briefStatus, 'missing')
+    assert.equal(env.asks.length, 0, '没有简报时不应发审批确认卡')
     pushWorkerDone(env, started.run.sessionId, '执行完成，等待独立审核')
     await waitFor(() => env.log.created.length === 2, { label: '自动发起独立审核' })
     const reviewSession = env.log.created[1].sessionId
@@ -678,14 +766,14 @@ test('v0.19 缺已批准简报：独立审核 PASS 仍 scope_unverified，留在
     assert.equal((await backend.getTask(task.id)).status, 'in_review', '未核实范围不能把卡片移入 done')
     const bodies = (await backend.getComments(task.id)).map((comment) => comment.body).join('\n')
     assert.match(bodies, /范围护栏未通过（范围未核实）/)
-    assert.match(bodies, /没有已批准的任务简报/)
+    assert.match(bodies, /没有已确认的任务简报/)
     assert.match(bodies, /不会自动移入 done/)
   } finally {
     await env.cleanup()
   }
 })
 
-test('v0.19 已批准简报注入 + 执行中实时进度评论 + 范围内 PASS → done', async () => {
+test('v0.22 宿主批准简报注入 + 执行中实时进度评论 + 范围内 PASS → done', async () => {
   const env = makeEnv({ subtaskProgressMs: 60000 })
   try {
     const backend = createLocalBackend()
@@ -693,8 +781,12 @@ test('v0.19 已批准简报注入 + 执行中实时进度评论 + 范围内 PASS
     const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: true })
     assert.equal(started.ok, true)
     assert.equal(started.run.briefStatus, 'approved')
+    assert.equal(env.asks.length, 1, '启动前必须发宿主 userQuestions 确认卡')
+    assert.equal(env.asks[0].questions[0].id, 'approve_brief')
+    assert.equal(env.asks[0].questions[0].options[0].label, '批准')
+    assert.match(env.asks[0].questions[0].detail, /完成测试卡要求的功能并验证/)
     const workerPrompt = env.log.followups.find((item) => item.sessionId === started.run.sessionId).message.content[0].text
-    assert.match(workerPrompt, /已批准任务简报/)
+    assert.match(workerPrompt, /已确认任务简报/)
     assert.match(workerPrompt, /完成测试卡要求的功能并验证/)
     assert.match(workerPrompt, /范围纪律/)
 
@@ -717,7 +809,7 @@ test('v0.19 已批准简报注入 + 执行中实时进度评论 + 范围内 PASS
     const reviewSession = env.log.created[1].sessionId
     await waitFor(() => env.log.followups.some((item) => item.sessionId === reviewSession), { label: '审核提示词已发送' })
     const reviewPrompt = env.log.followups.find((item) => item.sessionId === reviewSession).message.content[0].text
-    assert.match(reviewPrompt, /已批准任务简报/)
+    assert.match(reviewPrompt, /已确认任务简报/)
     assert.match(reviewPrompt, /完成测试卡要求的功能并验证/)
     pushReviewDone(env, reviewSession, '复核通过。\nREVIEW: PASS')
     await waitFor(async () => (await env.exec({ action: 'status', runId: started.run.runId })).run.status === 'passed', { label: '范围内审核通过' })
@@ -730,6 +822,141 @@ test('v0.19 已批准简报注入 + 执行中实时进度评论 + 范围内 PASS
     const bodies = (await backend.getComments(task.id)).map((comment) => comment.body).join('\n')
     assert.match(bodies, /执行进度/)
     assert.match(bodies, /独立审核结论：通过/)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('v0.22 用户打回简报：不创建会话与运行记录；修订简报后重新请用户确认', async () => {
+  const env = makeEnv()
+  try {
+    const backend = createLocalBackend()
+    const task = await seedTask({ title: '被打回的简报' })
+    env.setAnswerHandler(() => ['打回'])
+    await assert.rejects(
+      () => env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX }),
+      /用户未批准这份任务简报，未启动执行/,
+    )
+    assert.equal(env.asks.length, 1)
+    assert.equal(env.asks[0].questions[0].id, 'approve_brief')
+    assert.equal(env.asks[0].questions[0].options[1].label, '打回')
+    assert.equal(env.log.created.length, 0, '用户打回后绝不能创建执行会话')
+    assert.equal(env.log.followups.length, 0)
+    assert.equal((await backend.getTask(task.id)).status, 'todo')
+    await assert.rejects(() => env.exec({ action: 'status', task: task.identifier }), '打回后不应留下半成品运行记录')
+
+    // 补一份修订简报；旧简报被打回、没有审批记录，新简报必须重新请用户确认。
+    await backend.addComment(task.id, [
+      '<!-- dsh-brief:v1 -->',
+      '按打回意见修订：只做范围护栏。',
+      '```json',
+      JSON.stringify({
+        goal: '修订后目标：只做范围护栏',
+        deliverables: ['lib/subtask-scope.mjs 的范围校验'],
+        acceptance: ['node --test 全部通过'],
+        writeScopes: ['lib/'],
+      }, null, 2),
+      '```',
+    ].join('\n'))
+    env.setAnswerHandler(() => ['批准'])
+    const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: false })
+    assert.equal(started.ok, true)
+    assert.equal(env.asks.length, 2, '修订后的简报要再次请用户确认')
+    assert.match(env.asks[1].questions[0].detail, /修订后目标：只做范围护栏/)
+    assert.equal(started.run.briefStatus, 'approved')
+    assert.equal(typeof started.run.briefCommentId, 'string')
+    assert.deepEqual(started.run.writeScopes, ['lib/'])
+    const prompt = env.log.followups.find((item) => item.sessionId === started.run.sessionId).message.content[0].text
+    assert.equal(prompt.includes('修订后目标：只做范围护栏'), true)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('v0.22 改简报后旧审批失效：同一张卡必须重新确认；同版本重跑复用账本不重复打扰', async () => {
+  const env = makeEnv({ subtaskProgressMs: 60000 })
+  try {
+    const backend = createLocalBackend()
+    const task = await seedTask({ title: '简报改版的卡' })
+    const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: false })
+    assert.equal(started.ok, true)
+    assert.equal(env.asks.length, 1)
+    await env.exec({ action: 'pause', runId: started.run.runId, reason: '改简报' })
+
+    // 用户改写简报：新评论 ID + 新正文哈希 → 之前的批准失效。
+    await backend.addComment(task.id, [
+      '<!-- dsh-brief:v1 -->',
+      '改版简报：只改 lib/。',
+      '```json',
+      JSON.stringify({
+        goal: '改版后目标：只改 lib/',
+        deliverables: ['lib/ 内的实现'],
+        acceptance: ['node --test 全部通过'],
+        writeScopes: ['lib/'],
+      }, null, 2),
+      '```',
+    ].join('\n'))
+    env.setAnswerHandler(() => ['打回'])
+    await assert.rejects(
+      () => env.exec({ action: 'rerun', runId: started.run.runId }),
+      /用户未批准这份任务简报，未启动执行/,
+    )
+    assert.equal(env.asks.length, 2, '新简报必须重新请用户确认')
+    assert.match(env.asks[1].questions[0].detail, /改版后目标：只改 lib\//)
+    assert.equal(env.log.created.length, 1, '新简报未确认前不得启动新的执行会话')
+    assert.equal((await env.exec({ action: 'status', runId: started.run.runId })).run.status, 'paused')
+
+    env.setAnswerHandler(() => ['批准'])
+    const rerun = await env.exec({ action: 'rerun', runId: started.run.runId })
+    assert.equal(rerun.ok, true)
+    assert.equal(rerun.run.status, 'running')
+    assert.equal(rerun.run.briefStatus, 'approved')
+    assert.equal(typeof rerun.run.briefCommentId, 'string')
+    assert.deepEqual(rerun.run.writeScopes, ['lib/'])
+    assert.equal(env.asks.length, 3)
+    assert.equal(env.log.created.length, 2)
+    const rerunPrompt = env.log.followups.find((item) => item.sessionId === rerun.run.sessionId).message.content[0].text
+    assert.equal(rerunPrompt.includes('改版后目标：只改 lib/'), true)
+
+    // 暂停后原样重跑同一版简报：命中账本，不再发确认卡。
+    await env.exec({ action: 'pause', runId: rerun.run.runId, reason: '验证账本复用' })
+    const rerun2 = await env.exec({ action: 'rerun', runId: rerun.run.runId })
+    assert.equal(rerun2.ok, true)
+    assert.equal(rerun2.run.status, 'running')
+    assert.equal(env.asks.length, 3, '同一版已确认简报重跑不应再次打扰用户')
+    assert.equal(rerun2.run.briefCommentId, rerun.run.briefCommentId)
+    const rerun2Prompt = env.log.followups.find((item) => item.sessionId === rerun2.run.sessionId).message.content[0].text
+    assert.equal(rerun2Prompt.includes('改版后目标：只改 lib/'), true)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('v0.22 缺少 userQuestions 服务或交互上下文：有简报时 fail-closed，不启动执行', async () => {
+  const envNoService = makeEnv({}, { userQuestions: false })
+  try {
+    const backend = createLocalBackend()
+    const task = await seedTask({ title: '没有交互服务的卡' })
+    await assert.rejects(
+      () => envNoService.exec({ action: 'start', task: task.identifier, cwd: SANDBOX }),
+      /当前宿主未提供 userQuestions 交互服务/,
+    )
+    assert.equal(envNoService.log.created.length, 0)
+    assert.equal((await backend.getTask(task.id)).status, 'todo')
+  } finally {
+    await envNoService.cleanup()
+  }
+  const env = makeEnv()
+  try {
+    const backend = createLocalBackend()
+    const task = await seedTask({ title: '没有调用上下文的卡' })
+    await assert.rejects(
+      () => env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX }, null),
+      /缺少宿主工具调用的交互上下文/,
+    )
+    assert.equal(env.asks.length, 0)
+    assert.equal(env.log.created.length, 0)
+    assert.equal((await backend.getTask(task.id)).status, 'todo')
   } finally {
     await env.cleanup()
   }
@@ -807,8 +1034,6 @@ test('v0.19 写入越界：PASS 变 review_error 且留在 in_review；更新已
       }, null, 2),
       '```',
     ].join('\n'))
-    await backend.addComment(task.id, '用户批准放行：按修订简报执行。')
-
     const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: true })
     assert.equal(started.ok, true)
     assert.equal(started.run.briefStatus, 'approved')

@@ -7,9 +7,11 @@ import { join, parse } from 'node:path'
 import {
   BRIEF_MARKER,
   WARN_MISSING_BRIEF,
-  isApprovalComment,
+  WARN_UNAPPROVED_BRIEF,
+  findLatestBrief,
+  hashBriefBody,
   parseBriefBody,
-  findApprovedBrief,
+  renderBriefApprovalDetail,
   renderBriefPrompt,
 } from '../lib/subtask-brief.mjs'
 import {
@@ -95,84 +97,74 @@ test('v0.19 brief: 合法简报解析；状态短评论与非法结构不算简�
   assert.equal(parseBriefBody(briefBody().replace(/\n```$/, '')), null)
 })
 
-test('v0.19 brief: 只认可明确批准，时间顺序、标签与状态评论都不能伪造批准', () => {
-  assert.equal(isApprovalComment('用户批准放行：按任务简报执行。'), true)
-  assert.equal(isApprovalComment('用户已明确批准本简报。'), true)
-  assert.equal(isApprovalComment('intake:approved'), true)
-  assert.equal(isApprovalComment('用户明确选择：批准'), true)
-  assert.equal(isApprovalComment('用户未批准，请修改'), false)
-  assert.equal(isApprovalComment('待批准'), false)
-  assert.equal(isApprovalComment('等待批准'), false)
-  assert.equal(isApprovalComment('未经批准不得执行'), false)
-  assert.equal(isApprovalComment(`${BRIEF_MARKER}\n用户批准放行`), false)
-  assert.equal(isApprovalComment('<!-- dsh-brief-review:v1 -->\n用户批准放行'), false)
-  assert.equal(isApprovalComment(123), false)
-
+test('v0.22 brief: 每次都取最新简报并带评论ID与正文哈希；评论/标签/状态都不是批准', () => {
   const briefComment = {
     id: 'c1',
     createdAt: '2026-12-19T00:00:00.000Z',
     body: briefBody(),
   }
-  const task = { labels: [] }
-
-  const missing = findApprovedBrief(task, [])
+  const missing = findLatestBrief([])
   assert.equal(missing.status, 'missing')
   assert.equal(missing.ok, false)
   assert.equal(missing.warning, WARN_MISSING_BRIEF)
 
-  const unapproved = findApprovedBrief(task, [briefComment])
-  assert.equal(unapproved.status, 'unapproved')
-  assert.equal(unapproved.ok, false)
-  assert.equal(unapproved.brief.goal, '实现范围护栏并验证')
-
-  const approved = findApprovedBrief(task, [
+  // 即便后面跟着「用户批准放行」评论，也只是最新简报本身被找到；是否批准不在这里判定。
+  const found = findLatestBrief([
     briefComment,
     { id: 'c2', createdAt: '2026-12-19T00:01:00.000Z', body: '用户批准放行：按任务简报执行。' },
   ])
-  assert.equal(approved.status, 'approved')
-  assert.equal(approved.ok, true)
-  assert.equal(approved.brief.commentId, 'c1')
+  assert.equal(found.ok, true)
+  assert.equal(found.status, 'found')
+  assert.equal(found.brief.goal, '实现范围护栏并验证')
+  assert.equal(found.brief.commentId, 'c1')
+  assert.equal(found.brief.createdAt, '2026-12-19T00:00:00.000Z')
+  assert.equal(found.brief.bodyHash, hashBriefBody(briefComment.body))
+  assert.match(WARN_UNAPPROVED_BRIEF, /评论、标签与卡片状态都不算批准/)
 
-  // 批准必须在所选简报之后；把旧批准放在前面不能被当成放行。
-  const stale = findApprovedBrief(task, [
-    { id: 'c0', createdAt: '2026-12-18T23:59:00.000Z', body: '用户批准放行：按任务简报执行。' },
-    briefComment,
-  ])
-  assert.equal(stale.status, 'unapproved')
-
-  // 时间上晚于简报的批准评论可跨越中间的状态短评论。
-  const afterStatus = findApprovedBrief(task, [
+  // 后面的状态短评论没有 JSON 简报，不能顶掉最新合法简报。
+  const afterStatus = findLatestBrief([
     briefComment,
     { id: 's1', createdAt: '2026-12-19T00:00:30.000Z', body: `${BRIEF_MARKER}\n用户批准等待超时。` },
-    { id: 'c2', createdAt: '2026-12-19T00:01:00.000Z', body: '用户明确批准本简报。' },
   ])
-  assert.equal(afterStatus.status, 'approved')
+  assert.equal(afterStatus.ok, true)
+  assert.equal(afterStatus.brief.commentId, 'c1')
 
-  // intake:approved 标签也可作为批准记录；对象形态的标签同样识别。
-  const labelApproved = findApprovedBrief({ labels: [{ name: 'intake:approved' }] }, [briefComment])
-  assert.equal(labelApproved.ok, true)
-  assert.equal(labelApproved.status, 'approved')
-
-  // 更晚的合法简报成为新的待批准口径；旧批准只适用于旧简报。
+  // 更晚的合法简报永远是最新口径（即使后面跟着「批准」评论或卡片打了批准标签）。
   const second = {
     id: 'c3',
     createdAt: '2026-12-19T00:02:00.000Z',
     body: briefBody({ goal: '第二版目标', writeScopes: ['lib/'] }),
   }
-  const latest = findApprovedBrief(task, [
+  const latest = findLatestBrief([
     briefComment,
     { id: 'c2', createdAt: '2026-12-19T00:01:00.000Z', body: '用户批准放行：按任务简报执行。' },
     second,
   ])
-  assert.equal(latest.status, 'unapproved')
+  assert.equal(latest.ok, true)
   assert.equal(latest.brief.goal, '第二版目标')
+  assert.equal(latest.brief.commentId, 'c3')
+  assert.equal(latest.brief.bodyHash, hashBriefBody(second.body))
+
+  // 哈希对 CRLF 与首尾空白不敏感，正文一变就变。
+  assert.equal(hashBriefBody(briefBody()), hashBriefBody(briefBody().replace(/\n/g, '\r\n') + '\n\n'))
+  assert.notEqual(hashBriefBody(briefBody()), hashBriefBody(briefBody({ goal: '改过的目标' })))
 
   // 提示词注入必须带目标、写范围与范围纪律。
-  const prompt = renderBriefPrompt(approved.brief)
-  assert.match(prompt, /已批准任务简报/)
+  const prompt = renderBriefPrompt(found.brief)
+  assert.match(prompt, /已确认任务简报/)
   assert.match(prompt, /实现范围护栏并验证/)
   assert.match(prompt, /src\//)
   assert.match(prompt, /范围纪律/)
+
+  // 宿主确认卡展示目标、交付物、验收标准、writeScopes 与风险边界。
+  const detail = renderBriefApprovalDetail({ id: 'task-1', identifier: 'LOCAL-1', title: '测试卡' }, found.brief)
+  assert.match(detail, /LOCAL-1/)
+  assert.match(detail, /测试卡/)
+  assert.match(detail, /实现范围护栏并验证/)
+  assert.match(detail, /范围校验代码/)
+  assert.match(detail, /node --test 全部通过/)
+  assert.match(detail, /src\//)
+  assert.match(detail, /仅允许修改 src\//)
 })
 
 test('v0.19 scope: 提取结构化工具、patch 与 shell 的写入/删除目标', () => {
@@ -269,7 +261,7 @@ test('v0.19 scope: 范围内通过；范围外越界；缺简报/动态目标/�
     const missing = verify(null, [{ path: 'src/a.js', tool: 'write', op: 'write' }])
     assert.equal(missing.ok, false)
     assert.equal(missing.status, 'unverified')
-    assert.match(missing.message, /没有已批准的任务简报/)
+    assert.match(missing.message, /没有已确认的任务简报/)
 
     const empty = verify({ writeScopes: [] }, [{ path: 'src/a.js', tool: 'write', op: 'write' }])
     assert.equal(empty.status, 'unverified')
@@ -386,7 +378,7 @@ test('v0.19 进度：从事件摘录进度、生成签名与实时评论；范�
     attempt: 2,
     brief: parseBriefBody(briefBody()),
   })
-  assert.match(workerPrompt, /已批准任务简报/)
+  assert.match(workerPrompt, /已确认任务简报/)
   assert.match(workerPrompt, /实现范围护栏并验证/)
   assert.match(workerPrompt, /src\//)
   assert.match(workerPrompt, /范围纪律/)

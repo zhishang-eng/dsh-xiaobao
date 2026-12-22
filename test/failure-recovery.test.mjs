@@ -407,8 +407,9 @@ test('重启读取历史，但陈旧 pending 不补发；cancel 清除等待中�
     assert.equal(staleSent.attempts, 1)
     assert.match(staleSent.lastError, /续跑状态未确认/)
 
-    // 收掉旧实例（其计时器不能污染本测试），并等第二次装配的取消状态落定。
-    await first.dispose()
+    // 收掉旧实例（其计时器不能污染本测试）。第二个实例已改写同一文件，旧实例的收尾写属于并发冲突，
+    // 统一存储层应拒绝它覆盖新数据；这里接受该拒绝并继续验证第二个实例的状态完好。
+    await first.dispose().catch(() => {})
     await second.flush()
 
     secondHarness.emit(SESSION, turnEnd(REAL_PI_ERROR))

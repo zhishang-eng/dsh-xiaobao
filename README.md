@@ -158,7 +158,7 @@ plugin_manager set_plugin target=include:bao enabled=true
 | GET | `/api/dsh-bao/task?id=<卡 id 或卡号>` | 单卡 + 最近一条需求翻译稿 |
 | POST | `/api/dsh-bao/action` | `{id, action:'status', status}`、`{id, action:'comment', text}`，或 `{id, action:'snooze', hours?, reason?}` / `{id, action:'unsnooze'}`（静音只影响分诊，不改卡） |
 | GET | `/api/dsh-bao/selfcheck` | 自审查结果 |
-| GET | `/api/dsh-bao/health` | 插件与看板连通状态 |
+| GET | `/api/dsh-bao/health` | 插件与看板连通状态；`version`、`storageOk`、`storage.components` 给出各组件的存储状态/最近备份时间 `lastBackupAt`/降级原因，`storage.lastBackupAt` 为最近一次成功备份时间 |
 | POST | `/api/dsh-bao/notify-test` | 发一条测试 IM 通知 |
 | GET/POST | `/api/dsh-bao/subtask` | GET 查子任务状态 / 列表；POST `{action, runId/task, ...}` 白名单动作（暂停 / 删除记录 / 纠正 / 重跑 / 审核 / 启动），拒绝 `accept`；`delete` 只删非执行中的记录 |
 | GET/POST | `/api/dsh-bao/timeline-reports` | GET `?limit&sessionId` 查报告、会话与 `realtime` 状态；POST `{action:'generate'|'latest', ...}` 或 `{action:'realtime', enabled:boolean}` 切换实时跟进 |
@@ -169,6 +169,8 @@ plugin_manager set_plugin target=include:bao enabled=true
 
 ## 数据与降级
 
+- **统一存储层（v0.22）**：关键 JSON 数据（任务清单、静音、IM 去重、子任务运行记录与简报审批账本、时间线报告、知识库、失败续跑记录）统一经 `lib/json-store.mjs` 落盘：临时文件→fsync→原子 rename→目录同步，保留最多 5 份轮转备份；写入前后校验、同目录文件锁与内容指纹双重并发保护（多窗口/多实例后写者被拒，不覆盖先写者）。主文件损坏/截断/空/乱码时隔离为 `*.corrupt-<时间>`，自动从最近一份通过校验的备份恢复；无有效备份则进入 `degraded`（记录 `*.degraded` 标记，重载后仍保持），拒绝写入空库，`bao_selfcheck`、`/api/dsh-bao/health` 与面板明确告警。写失败（如磁盘满、只读）上抛错误并保留内存中的新数据，不静默丢数据。
+- **恢复与降级行为**：每次损坏后的隔离副本保留在同目录；备份文件名 `*.bak-<时间>-<随机>`，健康检查 `lastBackupAt` 显示最近成功备份时间。自动恢复会采用最近的有效备份（可能比损坏前的最后一次写入略旧）；要手工回滚，停掉插件后把选定的 `.bak-*` 复制回主文件路径再启动即可（主文件缺失时下次加载也会自动寻找有效备份）。处于 `degraded` 的 store 在有有效备份且重载后会自动恢复并解除标记。
 - 分诊快照落盘：`~/.dsh/storages/dsh-bao/triage.json`；等待项静音：`~/.dsh/storages/dsh-bao/snoozes.json`（只存 taskId → until / reason，不改任务卡，加载时丢弃已过期记录）；IM 去重键：`~/.dsh/storages/dsh-bao/notified.json`；子任务运行快照：`~/.dsh/storages/dsh-bao/subtasks.json`（重启后未结束的运行标 `interrupted`，可重跑；超时自动续跑的到期时间随运行记录落盘，重载后按原到期时间恢复，已到期的会立即排队续跑）；时间线报告：`~/.dsh/storages/dsh-bao/timeline-reports.json`（最多保留 100 份）；失败续跑记录：`~/.dsh/storages/dsh-bao/failure-recovery.json`（重启后上次未发出的等待中续跑不会补发，标为 `cancelled`）。
 - 知识库：`~/.dsh/storages/dsh-bao/knowledge.json`（压缩结论，有效与归档合计默认最多 500 条；超限先淘汰时间线自动进展，再淘汰最旧的显式记忆/归档），时间线自动进展和显式记忆同文件、互不依赖。`action=consolidate` 会读取报告同目录全部 `timeline-reports.history-<UTC时间>.json` 备份与当前报告，合并去重后逐份回填；历史条目的 `source.sessionId / reportId` 用于溯源，标题形如 `历史进展：<会话或项目> · <本地时间>`。清理备份仍在同目录，确认无误后可自行归档；备份本身不是知识库，不会被直接召回，只有回填后的结论才会进入知识库。
 - 看板不可用：工具与面板返回错误并保留上次快照；不会阻塞会话。
@@ -228,6 +230,14 @@ node --test test/board.test.mjs test/triage.test.mjs
 - 规则：**不要用 PowerShell 读写含中文的源码**，统一用编辑器 / write 工具，或 python `encoding="utf-8"`。
 
 ## 版本记录（最新在前）
+
+### v0.22.0 增量（2026-12-22）：统一存储层与损坏/写失败保护（P0-4）
+
+- 新增零依赖 `lib/json-store.mjs`：原子写（tmp→fsync→rename→目录 fsync）、最多 5 份轮转备份、JSON/schema 校验、损坏文件隔离 `*.corrupt-*`、最近有效备份自动恢复、无备份时持久 `degraded` 只读保护；跨实例写锁（O_EXCL 锁文件 + 内容指纹基线）拒绝并发覆盖；写失败上抛并保留内存新数据。
+- 本地任务清单、静音表、IM 去重表、子任务运行记录、简报审批账本、时间线报告、知识库、失败续跑记录全部接入统一存储层；`snoozes/digest/notified` 经 `lib/index.mjs` 的 store 读写，保存失败时内存不更新。
+- 自审查新增 `storage` 检查项；`/api/dsh-bao/health` 新增 `version / storageOk / storage`（各组件状态、损坏隔离文件、恢复来源、最近成功备份时间 `lastBackupAt`），含本地任务库；`storageHealth()` 汇总最近备份时间；`bao_subtask` 返回审批账本存储状态。
+- 故障注入测试：截断/空/乱码/全备份损坏/schema 不符、rename 前注入 ENOSPC、rename 前杀进程、真实子进程持锁与陈旧锁接管、跨实例写冲突、本地任务/知识库/时间线/子任务运行记录/审批账本的恢复与降级；全量 `npm test` 209 通过 / 0 失败。
+- 已知边界：本版聚焦自动恢复与降级告警，**尚未提供面板内的一键导出/导入、手工选择备份恢复与历史清理入口**（手工恢复步骤见「数据与降级」；入口规划在后续版本）。
 
 > v0.5 的后端矩阵与 v0.6 的小宝模式使用说明在上文单独保留；以下为各版增量，按里程碑从新到旧排列。已被后续版本取代的条目保留历史原貌。
 

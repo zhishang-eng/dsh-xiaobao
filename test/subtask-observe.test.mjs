@@ -42,8 +42,22 @@ function mockCtx(services) {
 
 function makeEnv(overrides = {}) {
   const log = { created: [], followups: [], steers: [], cancels: [], disposed: [], mounted: [] }
+  const asks = []
+  // 宿主确认卡替身：默认选第一个选项（批准 / 确认验收）。测试可覆盖。
+  let answer = (question) => [question.options?.[0]?.label ?? '']
+  const userQuestions = {
+    asks,
+    setAnswer(fn) { answer = fn },
+    async ask(request) {
+      asks.push(request)
+      const question = request.questions?.[0] ?? {}
+      return { answers: [{ id: question.id, selected: await answer(question, request) }] }
+    },
+  }
+  userQuestions.askTimed = async (request, callId, timeoutMs) => userQuestions.ask(request)
   const eventsBySession = new Map()
   const services = {
+    userQuestions,
     agents: {
       async create(options) {
         log.created.push(options)
@@ -71,7 +85,7 @@ function makeEnv(overrides = {}) {
     },
   }
   const mock = mockCtx(services)
-  apply(mock.ctx, { backend: 'local', pollMinutes: 60, subtaskPollMs: 15, reviewPreset: 'bao', ...overrides })
+  apply(mock.ctx, { backend: 'local', pollMinutes: 60, subtaskPollMs: 15, reviewPreset: 'bao', subtaskAllowedRoots: [SANDBOX], ...overrides })
   const tool = mock.tools.find((item) => item.name === 'bao_subtask')
   assert.ok(tool !== undefined, 'bao_subtask 工具未注册')
   return {
@@ -80,7 +94,10 @@ function makeEnv(overrides = {}) {
     log,
     services,
     eventsBySession,
-    exec: (args) => tool.execute(args),
+    asks,
+    userQuestions,
+    setAnswer: (fn) => userQuestions.setAnswer(fn),
+    exec: (args, exec = { agent: { id: 'test-root-session' }, callId: 'call-test' }) => tool.execute(args, exec),
     send: (sessionId, ...events) => { eventsBySession.get(sessionId).push(...events) },
     cleanup: async () => { for (const dispose of mock.disposers) await dispose() },
   }
@@ -119,7 +136,6 @@ async function seedTask(overrides = {}) {
     }),
     '```',
   ].join('\n'))
-  await backend.addComment(task.id, '用户批准放行：按任务简报执行。')
   return task
 }
 
@@ -233,6 +249,7 @@ test('v0.9 持久化：卸载/重启后未结束的运行显示 interrupted，�
   // 模拟插件重载/DSH 重启：新管理器从同一个文件恢复
   const env2 = makeEnv()
   try {
+    const asksBefore = env2.asks.length
     const listed = await env2.exec({ action: 'status', runId })
     assert.equal(listed.run.status, 'interrupted')
     assert.equal(listed.run.canRerun, true)
@@ -242,6 +259,7 @@ test('v0.9 持久化：卸载/重启后未结束的运行显示 interrupted，�
     assert.equal(rerun.previousRunId, runId)
     assert.equal(rerun.run.attempt, 2)
     assert.equal(rerun.run.status, 'running')
+    assert.equal(env2.asks.length, asksBefore, '重跑同一份简报：应按审批账本复用，不重复打扰用户')
     const followup = env2.log.followups.at(-1)
     const promptText = followup.message.content[0].text
     assert.ok(promptText.includes('上次做到一半'), '重跑提示应带入上次输出')
