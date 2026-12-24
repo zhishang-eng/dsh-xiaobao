@@ -107,7 +107,13 @@ function makeEnv(overrides = {}, options = {}) {
     },
   }
   const mock = mockCtx(services)
-  apply(mock.ctx, { backend: 'local', pollMinutes: 60, subtaskPollMs: 15, reviewPreset: 'bao', subtaskAllowedRoots: [SANDBOX], ...overrides })
+  apply(mock.ctx, {
+    backend: 'local', pollMinutes: 60, subtaskPollMs: 15, reviewPreset: 'bao', subtaskAllowedRoots: [SANDBOX],
+    // 本文件多数用例验证「执行 → 自动审核 → 回写」重流程，显式打开旧默认；
+    // 想验证未配置时的新默认（不自动起审核）用 options.rawDefaults。
+    ...(options.rawDefaults ? {} : { subtaskAutoReview: true }),
+    ...overrides,
+  })
   const tool = mock.tools.find((item) => item.name === 'bao_subtask')
   assert.ok(tool !== undefined, 'bao_subtask 工具未注册')
   return {
@@ -792,9 +798,9 @@ test('v0.22 宿主批准简报注入 + 执行中实时进度评论 + 范围内 P
 
     // 只有中间助手文本和写入调用、没有回合结束：应写入实时进度评论，但不启动审核。
     env.send(started.run.sessionId, assistant([
-      textBlock('正在实现范围护栏并检查测试'),
       toolCallBlock('p1', 'write', { file_path: 'lib/foo.mjs', content: 'export const ok = true' }),
     ]))
+    env.send(started.run.sessionId, assistant([textBlock('正在实现范围护栏并检查测试')]))
     await waitFor(async () => {
       const bodies = (await backend.getComments(task.id)).map((comment) => comment.body).join('\n')
       return bodies.includes('子任务实时进度') && bodies.includes('正在实现范围护栏并检查测试') && bodies.includes('lib/foo.mjs')
@@ -868,6 +874,58 @@ test('v0.22 用户打回简报：不创建会话与运行记录；修订简报�
     assert.deepEqual(started.run.writeScopes, ['lib/'])
     const prompt = env.log.followups.find((item) => item.sessionId === started.run.sessionId).message.content[0].text
     assert.equal(prompt.includes('修订后目标：只做范围护栏'), true)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('v0.25 看板已批准简报：与需求翻译层共享批准，不再重复弹确认卡', async () => {
+  const env = makeEnv()
+  try {
+    const backend = createLocalBackend()
+    const task = await seedTask({ title: '看板已批准的卡', labels: ['intake:approved'] })
+    const approvalComment = (sessionId) => [
+      '<!-- dsh-approval:v1 -->',
+      '### 批准记录',
+      '人类已在看板确认：批准按该任务简报执行。',
+      '```json',
+      JSON.stringify({ sessionId, at: new Date().toISOString() }, null, 2),
+      '```',
+    ].join('\n')
+    await backend.addComment(task.id, approvalComment('intake-board-session'), {
+      authorName: '需求翻译官',
+      authorId: 'dsh-intake',
+      threadId: 'intake-board-session',
+    })
+    const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX, autoReview: false })
+    assert.equal(started.ok, true)
+    assert.equal(started.run.briefStatus, 'approved')
+    assert.equal(started.run.briefWarning, null)
+    assert.equal(env.asks.length, 0, '看板已确认过的人类批准，不应让用户在小宝这里重复确认')
+
+    // 只有带作者身份的需求翻译层评论才算；小宝自己写的同样记录仍要请用户确认。
+    env.setAnswerHandler(() => ['打回'])
+    const spoof = await seedTask({ title: '小宝自写批准不算', labels: ['intake:approved'] })
+    await backend.addComment(spoof.id, approvalComment('fake-session'))
+    await assert.rejects(
+      () => env.exec({ action: 'start', task: spoof.identifier, cwd: SANDBOX, autoReview: false }),
+      /用户未批准这份任务简报，未启动执行/,
+    )
+    assert.equal(env.asks.length, 1)
+    assert.equal(env.log.created.length, 1, '未批准的卡不能启动执行')
+
+    // 评论作者正确但卡片没有 intake:approved 标签（批准可能已被撤销/还没落卡）也不放行。
+    const unlabeled = await seedTask({ title: '批准记录未落卡' })
+    await backend.addComment(unlabeled.id, approvalComment('intake-board-session'), {
+      authorName: '需求翻译官',
+      authorId: 'dsh-intake',
+    })
+    await assert.rejects(
+      () => env.exec({ action: 'start', task: unlabeled.identifier, cwd: SANDBOX, autoReview: false }),
+      /用户未批准这份任务简报，未启动执行/,
+    )
+    assert.equal(env.asks.length, 2)
+    assert.equal(env.log.created.length, 1)
   } finally {
     await env.cleanup()
   }
@@ -991,8 +1049,9 @@ test('v0.20 实时进度：纯计数/命令滚动不刷评论，新文本或真�
     const mid = await env.exec({ action: 'status', runId })
     assert.equal(mid.run.progressComments, 1)
 
-    // 新的非空助手文本是阶段变化，应追加。
-    env.send(sessionId, assistant([textBlock('进入验证阶段'), toolCallBlock('p3', 'shell', { command: 'node --test' })]))
+    // 新的非空助手文本是阶段变化，应追加（工具调用前后的旁白不算，纯文本回复才算）。
+    env.send(sessionId, assistant([textBlock('先跑一下测试命令'), toolCallBlock('p3', 'shell', { command: 'node --test' })]))
+    env.send(sessionId, assistant([textBlock('进入验证阶段')]))
     await waitFor(async () => {
       const bodies = await progressBodies()
       return bodies.length === 2 && bodies.some((body) => body.includes('进入验证阶段'))
@@ -1468,6 +1527,26 @@ test('时限收紧：默认 20 分钟、单次硬上限 2 小时、自动续跑�
     assert.match(schema.timeoutMinutes.description, /硬上限 2 小时/)
     const over = await env.exec({ action: 'status' })
     assert.equal(over.runs[0].timeoutMs, 20 * 60 * 1000)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('v0.24 默认：未配置时 start 不自动起审核，完成后停在 awaiting_review 等人工发起', async () => {
+  const env = makeEnv({}, { rawDefaults: true })
+  try {
+    const task = await seedTask({ title: '默认轻量的卡' })
+    const started = await env.exec({ action: 'start', task: task.identifier, cwd: SANDBOX })
+    assert.equal(started.ok, true)
+    pushWorkerDone(env, started.run.sessionId, '完成初版')
+    const waiting = await waitFor(async () => {
+      const status = await env.exec({ action: 'status', runId: started.run.runId })
+      return status.run.status === 'awaiting_review' ? status : undefined
+    }, { label: '执行完等待审核' })
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 80))
+    assert.equal(env.log.created.length, 1, '默认不自动创建审核会话')
+    assert.equal(waiting.run.cardStatus, 'in_review')
+    assert.equal((await createLocalBackend().getTask(task.id)).status, 'in_review')
   } finally {
     await env.cleanup()
   }

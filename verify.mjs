@@ -8,7 +8,7 @@
  *   1. 编码      BOM / U+FFFD / 私用区 / CRLF（复用 scripts/check-encoding.mjs）
  *   2. 单测      node --test（必须全绿）
  *   3. 版本      package.json version 与 lib/index.mjs 的 VERSION 一致
- *   4. 契约      package.json 的 engines.dsh 与运行时 dsh --version 比对（缺失则 WARN）
+ *   4. 契约      package.json 的 engines.dsh 与真实运行时版本比对（缺失则 WARN）
  *   5. 乱码      中文串里混入 GBK 双向解码产物（PUA 之外的语义级坏编码）
  *   6. 孤儿      lib/ 下遗留的 *.recovered / *.bak-* / *.corrupt*
  *   7. 入口      bundle 必需文件齐全
@@ -87,7 +87,7 @@ function textFile(file) {
   if (runtime === '') {
     record('warn', 'engines', '无法读取运行时版本（DSH_RUNTIME_VERSION / 桌面运行时描述 / dsh --version 都不可用），跳过比对')
   } else if (typeof declared !== 'string' || declared === '') {
-    record('warn', 'engines', 'package.json 未声明 engines.dsh；运行时 dsh=' + runtime + '（' + source + '），建议声明 ">=0.3.0-rc.4 <0.4.0-0"')
+    record('warn', 'engines', 'package.json 未声明 engines.dsh；运行时 dsh=' + runtime + '（' + source + '），建议声明 ">=0.3.0-rc.4 <0.4.0-alpha.2"')
   } else if (satisfies(declared, runtime)) {
     record('pass', 'engines', 'dsh=' + runtime + '（' + source + '）满足 ' + declared)
   } else {
@@ -229,10 +229,39 @@ function validVersion(value) {
 function readPackageVersion(dir) {
   const root = String(dir ?? '').trim()
   if (root === '') return ''
+  const manifest = path.join(root, 'package.json')
+  let raw = ''
   try {
-    const parsed = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
+    raw = readFileSync(manifest, 'utf8')
+  } catch {
+    // DSH Desktop 的安装目录位于 app.asar 内，普通 Node 读不到；借 Electron 可执行文件读取。
+    raw = readAsarManifest(manifest)
+  }
+  try {
+    const parsed = JSON.parse(raw)
     const version = String(parsed?.version ?? '').trim().replace(/^v/i, '')
     return validVersion(version) ? version : ''
+  } catch {
+    return ''
+  }
+}
+
+function readAsarManifest(manifest) {
+  const executable = String(process.env.DSH_NODE_EXECUTABLE ?? '').trim()
+  if (executable === '' || !manifest.includes('.asar')) return ''
+  try {
+    const run = spawnSync(executable, [
+      '-e',
+      'process.stdout.write(require("fs").readFileSync(process.argv[1], "utf8"))',
+      manifest,
+    ], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      encoding: 'utf8',
+      timeout: 20_000,
+      windowsHide: true,
+    })
+    if (run.status !== 0) return ''
+    return String(run.stdout ?? '')
   } catch {
     return ''
   }

@@ -106,7 +106,7 @@ test('backlog 里等你批准/澄清的卡必须进入分诊（真实 AFF-4 形�
   assert.match(renderTriage(triage), /等你批准需求翻译稿/)
 })
 
-test('backlog 澄清中的卡也算等待，但普通 backlog 不混进待办', () => {
+test('backlog 澄清中的卡算等待；普通 backlog 不消失，进入待排清单与计数（v0.24）', () => {
   const board = {
     projects: PROJECTS,
     tasks: [
@@ -118,9 +118,14 @@ test('backlog 澄清中的卡也算等待，但普通 backlog 不混进待办', 
   assert.equal(triage.counts.waitingUser, 1)
   assert.equal(triage.focus[0].taskId, 'ask')
   assert.equal(triage.focus[0].reason, '等你回答澄清问题')
-  assert.equal(triage.counts.todos, 0)
-  assert.equal(triage.todos.length, 0)
-  assert.equal(triage.counts.open, 0)
+  assert.equal(triage.counts.todos, 1)
+  assert.equal(triage.todos.length, 1)
+  assert.equal(triage.todos[0].taskId, 'idea')
+  assert.equal(triage.todos[0].status, 'backlog')
+  assert.match(triage.todos[0].reason, /待排期/)
+  assert.equal(triage.counts.open, 2)
+  assert.equal(triage.counts.backlog, 2)
+  assert.match(renderTriage(triage), /待排期/)
 })
 
 test('已结束或已归档卡上的等待标签不会重新报警', () => {
@@ -378,13 +383,15 @@ test('按项目分诊时，别的项目的等待和急事不会抢占本项目�
     ],
   }
   const all = buildTriage(board, { now: NOW, focusLimit: 2 })
-  // 全局焦点被另一个项目的两个急件占满（诊断前提）
-  assert.deepEqual(all.focus.map((item) => item.taskId).sort(), ['theirs-blocked', 'theirs-wait'])
+  // 全局焦点被另一个项目的急件/等待占满；blocked 不进焦点（v0.24）。
+  assert.ok(all.focus.some((item) => item.taskId === 'theirs-wait'))
+  assert.equal(all.focus.some((item) => item.taskId === 'theirs-blocked'), false)
+  assert.ok(all.blocked.some((item) => item.taskId === 'theirs-blocked'))
   const scoped = buildTriage(board, { now: NOW, focusLimit: 2, projectHint: '查询' })
   assert.equal(scoped.projects.length, 1)
   assert.equal(scoped.projects[0].id, 'p1')
   assert.equal(scoped.counts.projects, 1)
-  assert.equal(scoped.counts.open, 2)
+  assert.equal(scoped.counts.open, 3)
   assert.equal(scoped.counts.waitingUser, 1)
   assert.equal(scoped.counts.todos, 1)
   assert.equal(scoped.counts.running, 1)
@@ -395,7 +402,90 @@ test('按项目分诊时，别的项目的等待和急事不会抢占本项目�
   assert.equal(scoped.focus.some((item) => item.taskId.startsWith('theirs')), false)
   assert.ok(scoped.focus.some((item) => item.taskId === 'mine-wait'))
   assert.deepEqual(scoped.byProject.map((entry) => entry.id), ['p1'])
-  assert.match(scoped.summary, /^项目：查询系统 · 等你拍板 1 件 · 该做 1 件 · 在推进 1 件 · 风险 0 条（其中陈旧等待 1 件）/)
+  assert.match(scoped.summary, /^项目：查询系统 · 等你拍板 1 件（其中待验收 0 件） · 该做 1 件 · 在推进 1 件 · 卡住 0 张 · 风险 0 条（其中陈旧等待 1 件）/)
   assert.throws(() => buildTriage(board, { now: NOW, projectHint: '不存在的项目' }), /没找到项目/)
   assert.equal(renderTriage(scoped).includes('别的项目'), false)
+})
+
+test('v0.24 改完待验收（in_review）必须进入等待、单列待验收段，陈旧也不淡出', () => {
+  const board = {
+    projects: PROJECTS,
+    tasks: [
+      task({
+        id: 'rev',
+        identifier: 'T-REV',
+        title: '改完等验收',
+        status: 'in_review',
+        priority: 'none',
+        updatedAt: new Date(NOW - 100 * HOUR).toISOString(),
+        createdAt: new Date(NOW - 100 * HOUR).toISOString(),
+      }),
+    ],
+  }
+  const triage = buildTriage(board, { now: NOW })
+  assert.equal(triage.counts.waitingUser, 1)
+  assert.equal(triage.counts.review, 1)
+  assert.equal(triage.focus[0].taskId, 'rev')
+  assert.equal(triage.focus[0].reason, '改完待验收，等你确认')
+  assert.match(triage.summary, /其中待验收 1 件/)
+  const text = renderTriage(triage)
+  assert.match(text, /### 待验收（1）/)
+  assert.match(text, /改完等验收/)
+  assert.match(text, /改完待验收，等你确认/)
+  // 旧的「陈旧等待」段不包含待验收卡，避免被降权藏起来。
+  assert.equal(text.includes('### 陈旧等待'), false)
+  assert.equal(isWaitingUser(task({ status: 'in_review' })), true)
+})
+
+test('v0.24 blocked 绝不进焦点/注意力，但完整列在 blocked 与 risks 里', () => {
+  const board = {
+    projects: PROJECTS,
+    tasks: [
+      task({
+        id: 'stuck',
+        identifier: 'T-STUCK',
+        title: '高优但卡住',
+        status: 'blocked',
+        priority: 'urgent',
+        updatedAt: new Date(NOW - 100 * HOUR).toISOString(),
+        createdAt: new Date(NOW - 100 * HOUR).toISOString(),
+      }),
+      task({ id: 'next', identifier: 'T-NEXT', title: '该做的普通卡', status: 'todo', priority: 'none' }),
+    ],
+  }
+  const triage = buildTriage(board, { now: NOW })
+  assert.equal(triage.attention.some((item) => item.taskId === 'stuck'), false)
+  assert.equal(triage.focus.some((item) => item.taskId === 'stuck'), false)
+  assert.equal(triage.focus[0].taskId, 'next')
+  assert.equal(triage.counts.blocked, 1)
+  assert.equal(triage.blocked.length, 1)
+  assert.equal(triage.blocked[0].taskId, 'stuck')
+  assert.equal(triage.blocked[0].stale, true)
+  assert.ok(triage.risks.some((risk) => risk.kind === 'stale-blocked' && risk.taskId === 'stuck'))
+  const text = renderTriage(triage)
+  assert.match(text, /### 卡住（blocked）（1）/)
+  assert.match(text, /高优但卡住/)
+})
+
+test('v0.24 高优 backlog 进入待排清单并排在前列，计数与摘要一致', () => {
+  const board = {
+    projects: PROJECTS,
+    tasks: [
+      task({ id: 'hi', identifier: 'T-HI', title: '高优待排', status: 'backlog', priority: 'high' }),
+      task({ id: 'lo', identifier: 'T-LO', title: '低优待做', status: 'todo', priority: 'low' }),
+    ],
+  }
+  const triage = buildTriage(board, { now: NOW })
+  assert.equal(triage.counts.todos, 2)
+  assert.equal(triage.counts.backlog, 1)
+  assert.equal(triage.counts.todo, 1)
+  assert.equal(triage.todos[0].taskId, 'hi')
+  assert.equal(triage.todos[0].status, 'backlog')
+  assert.ok(triage.todos[0].score > triage.todos[1].score)
+  assert.equal(triage.counts.open, 2)
+  assert.ok(triage.summary.includes('该做 2 件'))
+  assert.ok(triage.summary.includes('待验收 0 件'))
+  const text = renderTriage(triage)
+  assert.match(text, /该做清单（2）/)
+  assert.match(text, /高优待排（T-HI · high · 待排期/)
 })

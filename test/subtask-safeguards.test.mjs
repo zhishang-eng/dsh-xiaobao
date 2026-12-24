@@ -5,11 +5,14 @@ import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 
 import {
+  APPROVAL_MARKER,
   BRIEF_MARKER,
   WARN_MISSING_BRIEF,
   WARN_UNAPPROVED_BRIEF,
+  findBoardBriefApproval,
   findLatestBrief,
   hashBriefBody,
+  parseBoardApprovalBody,
   parseBriefBody,
   renderBriefApprovalDetail,
   renderBriefPrompt,
@@ -119,7 +122,7 @@ test('v0.22 brief: 每次都取最新简报并带评论ID与正文哈希；评�
   assert.equal(found.brief.commentId, 'c1')
   assert.equal(found.brief.createdAt, '2026-12-19T00:00:00.000Z')
   assert.equal(found.brief.bodyHash, hashBriefBody(briefComment.body))
-  assert.match(WARN_UNAPPROVED_BRIEF, /评论、标签与卡片状态都不算批准/)
+  assert.match(WARN_UNAPPROVED_BRIEF, /模型自写评论、标签与卡片状态不算批准/)
 
   // 后面的状态短评论没有 JSON 简报，不能顶掉最新合法简报。
   const afterStatus = findLatestBrief([
@@ -165,6 +168,40 @@ test('v0.22 brief: 每次都取最新简报并带评论ID与正文哈希；评�
   assert.match(detail, /node --test 全部通过/)
   assert.match(detail, /src\//)
   assert.match(detail, /仅允许修改 src\//)
+})
+
+test('v0.25 board approval: 只认最新简报之后、需求翻译层 (dsh-intake) 写的 dsh-approval 记录', () => {
+  const approvalText = (payload) => `${APPROVAL_MARKER}\n### 批准记录\n批准按简报执行。\n\`\`\`json\n${JSON.stringify(payload, null, 2)}\n\`\`\`\n`
+  const briefComment = { id: 'c1', body: briefBody() }
+  const approval = {
+    id: 'c2',
+    body: approvalText({ sessionId: 'intake-abc', at: '2026-12-23T09:13:32.522Z' }),
+    authorId: 'dsh-intake',
+    authorName: '需求翻译官',
+  }
+  const found = findLatestBrief([briefComment, approval])
+  assert.equal(found.ok, true)
+
+  const parsed = parseBoardApprovalBody(approval.body)
+  assert.deepEqual(parsed, { sessionId: 'intake-abc', at: '2026-12-23T09:13:32.522Z' })
+  assert.equal(findBoardBriefApproval([briefComment, approval], found.brief).sessionId, 'intake-abc')
+  assert.equal(findBoardBriefApproval([briefComment, approval], found.brief).commentId, 'c2')
+
+  // 写在最新简报之前（旧简报的批准）不算。
+  const newerBrief = { id: 'c9', body: briefBody({ goal: '第二版目标' }) }
+  const latest = findLatestBrief([briefComment, approval, newerBrief])
+  assert.equal(latest.brief.commentId, 'c9')
+  assert.equal(findBoardBriefApproval([briefComment, approval, newerBrief], latest.brief), null)
+
+  // 小宝自己、或普通会话写的同样正文，不算批准。
+  assert.equal(findBoardBriefApproval([briefComment, { ...approval, authorId: 'dsh-bao', authorName: '小宝' }], found.brief), null)
+  assert.equal(findBoardBriefApproval([briefComment, { ...approval, authorId: undefined, authorName: '小宝' }], found.brief), null)
+
+  // 正文格式不完整、作者缺失无法辨明来源时不算。
+  assert.equal(parseBoardApprovalBody(`${APPROVAL_MARKER}\n未完成`), null)
+  assert.equal(parseBoardApprovalBody(approvalText({ at: '2026-12-23T09:13:32.522Z' })), null)
+  assert.equal(parseBoardApprovalBody(approvalText({ sessionId: 'intake-abc', at: 'not-a-date' })), null)
+  assert.equal(findBoardBriefApproval([briefComment, { id: 'c3', body: approval.body }], found.brief), null)
 })
 
 test('v0.19 scope: 提取结构化工具、patch 与 shell 的写入/删除目标', () => {
@@ -316,18 +353,25 @@ test('v0.19 进度：从事件摘录进度、生成签名与实时评论；范�
         },
       },
     },
+    {
+      type: 'assistant/message',
+      data: { message: { content: [{ type: 'text', text: '测试正在运行，已写入 src/a.js。' }] } },
+    },
   ]
   const digest = digestTranscript(events)
   assert.deepEqual(digest.writeTargets.map((item) => item.path), ['src/a.js'])
   assert.ok(digest.commands.includes('node --test test/a.test.mjs'))
   assert.equal(digest.toolErrors.length, 1)
+  assert.equal(digest.replyText, '测试正在运行，已写入 src/a.js。', '工具调用旁的旁白不算阶段回复')
+  assert.equal(digest.finalText, '测试正在运行，已写入 src/a.js。')
 
   const progress = deriveLiveProgress(digest, events, null, 1700000000000)
-  assert.equal(progress.assistantTurns, 1)
+  assert.equal(progress.assistantTurns, 2)
   assert.equal(progress.toolCalls, 2)
   assert.equal(progress.turnsCompleted, 0)
   assert.deepEqual(progress.files, ['src/a.js'])
-  assert.match(progress.latestText, /正在检查实现/)
+  assert.match(progress.latestText, /测试正在运行/)
+  assert.doesNotMatch(progress.latestText, /正在检查实现/, '夹在工具调用前的旁白不能当进度')
   assert.match(progress.lastError, /shell/)
 
   const second = deriveLiveProgress(digest, events, progress, 1700000001000)
@@ -344,7 +388,8 @@ test('v0.19 进度：从事件摘录进度、生成签名与实时评论；范�
   const progressComment = renderProgressComment(run, digest)
   assert.ok(progressComment.startsWith(MARKER.progress(run)))
   assert.match(progressComment, /子任务实时进度/)
-  assert.match(progressComment, /正在检查实现/)
+  assert.match(progressComment, /测试正在运行/)
+  assert.doesNotMatch(progressComment, /正在检查实现/)
   assert.match(progressComment, /src\/a\.js/)
   assert.match(progressComment, /node --test/)
   assert.match(progressComment, /不是最终结果/)
@@ -385,13 +430,14 @@ test('v0.19 进度：从事件摘录进度、生成签名与实时评论；范�
 })
 
 test('v0.20 实时进度：滚动命令/计数增长不触发新评论，新文本/文件/错误才算里程碑', () => {
+  const assistantPureText = (text) => ({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text }] } } })
   const makeEvents = (lastCommand, extra = {}) => [
     {
       type: 'assistant/message',
       data: {
         message: {
           content: [
-            ...(extra.text ? [{ type: 'text', text: extra.text }] : []),
+            ...(extra.narration ? [{ type: 'text', text: extra.narration }] : []),
             { type: 'tool-call', id: 't1', name: 'shell', arguments: JSON.stringify({ command: lastCommand }) },
             ...(extra.write ? [{ type: 'tool-call', id: 't2', name: 'write', arguments: JSON.stringify({ file_path: extra.write, content: 'x' }) }] : []),
             ...(extra.more ? [{ type: 'tool-call', id: 't3', name: 'shell', arguments: JSON.stringify({ command: extra.more }) }] : []),
@@ -400,6 +446,7 @@ test('v0.20 实时进度：滚动命令/计数增长不触发新评论，新文�
       },
     },
     ...(extra.error ? [{ type: 'tool/result', data: { message: { isError: true, toolCallId: 't1', content: [{ type: 'text', text: extra.error }] } } }] : []),
+    ...(extra.text ? [{ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: extra.text }] } } }] : []),
   ]
   const firstEvents = makeEvents('node -v')
   const base = deriveLiveProgress(digestTranscript(firstEvents), firstEvents, null, 1700000000000)
@@ -435,6 +482,21 @@ test('v0.20 实时进度：滚动命令/计数增长不触发新评论，新文�
   assert.notEqual(progressMilestoneKey(withFile), progressMilestoneKey(withText), '新写入目标触发')
   const withError = deriveLiveProgress(digestTranscript(makeEvents('node -v', { error: 'exit 1: failed' })), makeEvents('node -v', { error: 'exit 1: failed' }), withFile, 1700000004000)
   assert.notEqual(progressMilestoneKey(withError), progressMilestoneKey(withFile), '新工具错误触发')
+
+  // 工具调用旁的旁白不触发进度；只有回合推进（assistantTurns/计数增长）而同文本重复也不触发。
+  const narrationOnly = makeEvents('node -v', { narration: '我先看看环境' })
+  const noText = deriveLiveProgress(digestTranscript(narrationOnly), narrationOnly, base, 1700000005000)
+  assert.equal(noText.latestText, '')
+  assert.equal(progressMilestoneKey(noText), progressMilestoneKey(base), '旁白和计数增长不算里程碑')
+
+  const withTextEvents = makeEvents('node -v', { text: '进入验证阶段' })
+  const cumulativeText = [...withTextEvents, { type: 'turn/end', data: { reason: { kind: 'completed' } } }]
+  const firstDone = deriveLiveProgress(digestTranscript(cumulativeText), cumulativeText, noText, 1700000006000)
+  const repeated = [...cumulativeText, assistantPureText('进入验证阶段'), { type: 'turn/end', data: { reason: { kind: 'completed' } } }]
+  const repeatedProgress = deriveLiveProgress(digestTranscript(repeated), repeated, firstDone, 1700000007000)
+  assert.equal(repeatedProgress.turnsCompleted, 2)
+  assert.equal(repeatedProgress.latestText, '进入验证阶段')
+  assert.equal(progressMilestoneKey(repeatedProgress), progressMilestoneKey(firstDone), '同文本跨回合不重复刷进度')
 })
 
 test('v0.19 归档：追加写入、runId 幂等、重复/缺 id 跳过、统计最近归档时间', () => {

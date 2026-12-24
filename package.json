@@ -1,6 +1,6 @@
 {
   "name": "dsh-xiaobao",
-  "version": "0.23.1",
+  "version": "0.26.0",
   "type": "module",
   "description": "小宝：把多个项目收敛成一次只做一个决定的注意力助理（分诊面板 + 该做清单 + 就地操作 + 交办即深化 + 自审查 + IM 通知 + 企微指令 + 会话时间线 + 本地知识库与历史报告逐份回填）。",
   "license": "MIT",
@@ -28,10 +28,11 @@
     "inbox"
   ],
   "engines": {
-    "dsh": ">=0.3.0-rc.4 <0.4.0-0"
+    "dsh": ">=0.3.0-rc.4 <0.4.0-alpha.2"
   },
   "exports": {
     ".": "./lib/index.mjs",
+    "./guard": "./lib/bao-guard.mjs",
     "./client": "./lib/client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"

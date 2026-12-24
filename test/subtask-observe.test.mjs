@@ -85,7 +85,7 @@ function makeEnv(overrides = {}) {
     },
   }
   const mock = mockCtx(services)
-  apply(mock.ctx, { backend: 'local', pollMinutes: 60, subtaskPollMs: 15, reviewPreset: 'bao', subtaskAllowedRoots: [SANDBOX], ...overrides })
+  apply(mock.ctx, { backend: 'local', pollMinutes: 60, subtaskPollMs: 15, reviewPreset: 'bao', subtaskAllowedRoots: [SANDBOX], subtaskAutoReview: true, ...overrides })
   const tool = mock.tools.find((item) => item.name === 'bao_subtask')
   assert.ok(tool !== undefined, 'bao_subtask 工具未注册')
   return {

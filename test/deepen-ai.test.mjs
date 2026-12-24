@@ -353,7 +353,7 @@ test('bao_intake 集成：auto 模式用默认模型深化并写入评论；rule
     agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek', model: 'deepseek-chat' }) },
   }
   const mock = mockCtx(services)
-  apply(mock.ctx, { backend: 'local', pollMinutes: 60, subtaskPollMs: 60000, deepenTimeoutSeconds: 5 })
+  apply(mock.ctx, { backend: 'local', pollMinutes: 60, subtaskPollMs: 60000, deepenMode: 'auto', deepenTimeoutSeconds: 5 })
   const intake = mock.tools.find((tool) => tool.name === 'bao_intake')
   try {
     const result = await intake.execute({ request: '把报价页的筛选条件记住，刷新后仍保留', acceptance: '刷新后筛选条件还在' })
@@ -380,14 +380,12 @@ test('bao_intake 集成：auto 模式用默认模型深化并写入评论；rule
   try {
     const result = await rulesIntake.execute({ request: '整理一下发布说明文档', acceptance: 'README 包含 v0.10 章节' })
     assert.equal(result.created, true)
-    assert.equal(result.brief.source, 'rules')
-    assert.equal(result.brief.model, '')
+    assert.equal(result.brief, null, 'rules 模式只建卡、不深化')
     assert.equal(spy.calls.length, 0)
     const comments = await createLocalBackend().getComments(result.task.id)
-    assert.match(comments[0].body, /### 目标/)
-    assert.ok(!comments[0].body.includes('由模型深化'))
+    assert.equal(comments.length, 0, 'rules 模式不写深化评论')
     const rendered = rulesIntake.output.render({}, result)[0].text
-    assert.match(rendered, /本地规则稿/)
+    assert.match(rendered, /只建了卡/)
   } finally {
     for (const dispose of rulesMock.disposers) dispose()
   }
@@ -399,7 +397,7 @@ test('bao_intake 集成：模型报错时回落规则稿，卡片评论照常写
     agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek', model: 'deepseek-chat' }) },
   }
   const mock = mockCtx(services)
-  apply(mock.ctx, { backend: 'local', pollMinutes: 60, subtaskPollMs: 60000 })
+  apply(mock.ctx, { backend: 'local', pollMinutes: 60, subtaskPollMs: 60000, deepenMode: 'auto' })
   const intake = mock.tools.find((tool) => tool.name === 'bao_intake')
   try {
     const result = await intake.execute({ request: '给设置页加一个导出按钮', acceptance: '点导出能下载设置文件' })
@@ -411,6 +409,25 @@ test('bao_intake 集成：模型报错时回落规则稿，卡片评论照常写
     assert.match(comments[0].body, /### 验收标准/)
     const rendered = intake.output.render({}, result)[0].text
     assert.match(rendered, /模型深化未采纳/)
+  } finally {
+    for (const dispose of mock.disposers) dispose()
+  }
+})
+
+test('bao_intake 默认只建卡：不调模型、不写评论、不深化', async () => {
+  const llm = fakeLlm()
+  const mock = mockCtx({ llm, agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek', model: 'deepseek-chat' }) } })
+  apply(mock.ctx, { backend: 'local', pollMinutes: 60, subtaskPollMs: 60000 })
+  const intake = mock.tools.find((tool) => tool.name === 'bao_intake')
+  try {
+    const result = await intake.execute({ request: '记一下：给设置页加一个导出按钮', acceptance: '点导出能下载设置文件' })
+    assert.equal(result.created, true)
+    assert.equal(result.brief, null)
+    assert.equal(llm.calls.length, 0, '默认不调模型')
+    const comments = await createLocalBackend().getComments(result.task.id)
+    assert.equal(comments.length, 0, '默认不写深化评论')
+    const rendered = intake.output.render({}, result)[0].text
+    assert.match(rendered, /只建了卡/)
   } finally {
     for (const dispose of mock.disposers) dispose()
   }

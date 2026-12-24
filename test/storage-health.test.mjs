@@ -122,7 +122,7 @@ test('v0.22 存储健康：正常→损坏后从备份恢复→无备份降级�
     const health = await callRoute(first.route('/api/dsh-bao/health'))
     assert.equal(health.status, 200)
     assert.equal(health.body.ok, true)
-    assert.equal(health.body.version, '0.23.1')
+    assert.equal(health.body.version, '0.26.0')
     assert.equal(health.body.storageOk, true)
     for (const name of ['snoozes', 'digest', 'notified', 'localTasks', 'subtasks', 'approvals', 'timelineReports', 'knowledge', 'failureRecovery']) {
       assert.ok(health.body.storage.components[name], '健康检查应包含组件 ' + name)

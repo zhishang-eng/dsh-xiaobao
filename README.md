@@ -11,12 +11,12 @@
 人同时管几个项目时，真正稀缺的不是执行力，是注意力。小宝 不重复造任务管理器，而是在本机已有的任务看板（`dsh-taskboard`）、需求翻译流程（`dsh-taskboard-orchestrator`）之上补这些能力：
 
 1. **统一入口**：侧边栏「小宝」，一个面板看全部项目；角标 = 等你拍板 + 该做。
-2. **注意力分诊**：该拍板的急事 → 该做清单（所有 todo，按到期/优先级/最近活动排）→ 卡住 → 在推进；只给 3 条焦点。
+2. **注意力分诊**：待验收（in_review）→ 等你拍板（其余等待项）→ 该做清单（todo + 待排期 backlog，按到期/优先级/最近活动排）→ 卡住在推进；只给 3 条焦点。
 3. **就地处理**：卡片上直接「开始 / 搁置 / 备注」，不用跳回看板。
-4. **一句话交办 + 同步深化**：面板或会话里一句话落成任务卡，保留原话、自动选项目、同名去重；建卡后 **立刻深化**成六段稿（目标/现状/改动范围/涉及文件/验收/验证/风险）写回评论——`deepenMode=auto`（默认）让模型读少量候选文件补全，超时/报错/不合规自动回落本地规则稿；C 类高风险仍交给看板需求翻译 gate 复核。
+4. **一句话交办，需要时再深化**：面板或会话里一句话落成任务卡，保留原话、自动选项目、同名去重；默认 **只建卡**（不自动扫工作区、不调模型、不写评论）。显式把 `deepenMode` 设为 `auto` 才会在建卡后同步深化成六段稿（目标/现状/改动范围/涉及文件/验收/验证/风险）写回评论——模型读少量候选文件补全，超时/报错/不合规自动回落本地规则稿；C 类高风险仍交给看板需求翻译 gate 复核。
 5. **自审查 + IM 摘要**：`bao_selfcheck` 检查数据新鲜度、计数一致性、blocked 是否有解释、IM 是否配置；新出现的待拍板/卡住项可推飞书或企业微信。
 6. **子任务监管**：`bao_subtask` 按卡起一个「标准模式（可写）」子任务执行并监管（暂停 / 纠正 / 重跑 / 独立审核）；交付须独立审核 PASS 或用户明确授权验收。面板主区只列待处理/进行中记录，已通过或已验收的记录收进「已通过 N」按钮的独立页面，找新任务不再被旧通过记录压住；非执行中的记录可「删除」（二次确认），只删小宝面板里的运行记录，不改变任务卡和工作目录。
-7. **会话时间线报告**：`bao_report` 把会话里有界摘录的最新进展压成一份落盘小结（最新进展 / 工具活动与报错 / 下一步），换会话或重启后仍能回答「刚才做到哪」；模型可选补写，不可用时自动回落规则稿。
+7. **会话时间线报告（按需）**：`bao_report` 把会话里有界摘录的最新进展压成一份落盘小结（最新进展 / 工具活动与报错 / 下一步），换会话或重启后仍能回答「刚才做到哪」；默认不自动生成、不实时跟进，用户明确要报告时用 `bao_report action=generate`。模型可选补写，不可用时自动回落规则稿。
 8. **本地知识库与历史回填（v0.14）**：`bao_knowledge` 把确认过的事实/决策/偏好/风险/待办写成可独立阅读的结论，按项目和关键词跨会话召回；每次时间线报告自动沉淀有效结论为该会话最新一条进展。`action=consolidate` 从报告库与历史备份逐份抽取有效结论回填为独立进展，不覆盖滚动进展或显式记忆、重复调用幂等；`compact:true` 清理无结论旧报告前先备份。数据只在本机，不联网、不依赖向量库。
 
 ## 给别人的 30 秒上手
@@ -30,7 +30,7 @@
 
 本仓库已是一个 DSH bundle。先取得插件目录，二选一：
 
-- 下载 [v0.23.1 Release 附件 dsh-xiaobao-0.23.1.tgz](https://github.com/zhishang-eng/dsh-xiaobao/releases/download/v0.23.1/dsh-xiaobao-0.23.1.tgz)，解压到任意目录；
+- 下载 [v0.26.0 Release 附件 dsh-xiaobao-0.26.0.tgz](https://github.com/zhishang-eng/dsh-xiaobao/releases/download/v0.26.0/dsh-xiaobao-0.26.0.tgz)，解压到任意目录；
 - 或 `git clone https://github.com/zhishang-eng/dsh-xiaobao.git`。
 
 发布附件只包含运行所需文件（`lib/`、`locale/`、`icon.svg`、`cordis.patch.yml`、`README.md`、`CHANGELOG.md`、`LICENSE`、`scripts/bao-backup.mjs`）；测试、出厂检验与发布脚本只保留在源码仓库中。
@@ -51,20 +51,27 @@ plugin_manager set_plugin target=include:bao enabled=true
 
 装好后执行 `plugin_manager set_plugin target=include:bao enabled=false` 再 `enabled=true` 重载插件（或重启 DSH）使新工具、路由与 preset 生效；面板本身刷新页面即可。
 
-## 兼容性与发布（v0.23.1）
+## 兼容性与发布（v0.26.0）
 
 ### DSH 兼容矩阵
 
 | DSH 版本 | 状态 | 验证环境 / 依据 |
 |---|---|---|---|
-| `0.3.0-rc.4` | ✅ 已验证 | Windows / DSH Desktop 0.3.0-rc.4（2026-12-22）：`plugin_manager set_bundle` 热重载成功；`bao_selfcheck` 返回 v0.23.1；`node verify.mjs` 7 项通过；`node scripts/release-check.mjs` 静态门禁通过；企微长连接 online |
+| `0.3.0-rc.4` | ✅ 历史已验证 | v0.24.0 于 2026-12-22 在 Windows / DSH Desktop 0.3.0-rc.4 热重载并通过 `bao_selfcheck`；v0.25.0 本次未在 rc.4 复测，仅放宽引擎上界并增强版本检测 |
+| `0.4.0-alpha.1` | ✅ 已验证 | Windows / DSH Desktop 0.4.0-alpha.1（2026-12-24）：`plugin_manager set_bundle target=dsh-xiaobao enabled=false → true` 热重载成功；`bao_selfcheck` 返回 v0.25.0 · 通过（preset「小宝」已注册、存储 9 个组件健康、企微 online）；`node verify.mjs` 7 项通过（232 单测） |
 | `< 0.3.0-rc.4` | ❌ 不支持 | `engines.dsh` 下限 |
 | `0.3.0-rc.5` 至 `0.3.0`（含其它 0.3.0 预发布/正式版） | ⚠️ 引擎范围允许但未实测 | 升级宿主后先跑 `node verify.mjs` 与真实加载冒烟，再更新本矩阵 |
-| `0.4.0` 系列（含预发布） | ❌ 不支持 | `engines.dsh` 上限 `<0.4.0-0` |
+| `0.4.0-alpha.2` 及更高 0.4 版本（含正式版） | ❌ 不在支持范围 | `engines.dsh` 上限 `<0.4.0-alpha.2`，只声明本次实测的 `0.4.0-alpha.1` |
 
-CI 在 Ubuntu 与 Windows、Node 22 上执行 `node verify.mjs` 与 `node scripts/release-check.mjs`（静态发布门禁），并另跑一次干净检出打包 + 解包注册/健康接口冒烟。`verify.mjs` 读取运行时版本的顺序是：`DSH_RUNTIME_VERSION` 环境变量 → `DSH_INSTALL_DIR/package.json`（可读时）→ DSH 会话内 `$DSH_HOME/dsh-runtimes/dsh-primary-runtime/runtime.json` 的 `desktopVersion` → `dsh --version`，避免被 PATH 上残留的旧 `dsh` CLI 误判。
+CI 在 Ubuntu 与 Windows、Node 22 上执行 `node verify.mjs` 与 `node scripts/release-check.mjs`（静态发布门禁），并另跑一次干净检出打包 + 解包注册/健康接口冒烟。`verify.mjs` 读取运行时版本的顺序是：`DSH_RUNTIME_VERSION` 环境变量 → `DSH_INSTALL_DIR/package.json`（可读时）→ DSH 会话内 `$DSH_HOME/dsh-runtimes/dsh-primary-runtime/runtime.json` 的 `desktopVersion` → `dsh --version`，避免被 PATH 上残留的旧 `dsh` CLI 误判。DSH Desktop 的安装目录位于 `app.asar` 内，普通 Node 读不到时 `verify.mjs` 会用 `DSH_NODE_EXECUTABLE` 以 `ELECTRON_RUN_AS_NODE=1` 读取包内 `package.json`，因此不会再被陈旧的 `runtime.json`（仍记 `0.3.0-rc.4`）误判。
 
-v0.23.1 的真实验证：在 Windows DSH Desktop `0.3.0-rc.4` 上，本地 link 插件经 `plugin_manager set_bundle target=dsh-xiaobao enabled=true` 热重载生效，`bao_selfcheck` 报 `v0.23.1 · 通过`、存储 9 个组件健康、企微 `online`。v0.23.1 不沿用 v0.23.0 基于旧版 `dsh` CLI `0.1.1-rc.2` 的干净临时 profile 冒烟结论；该历史结论仅属于 v0.23.0，当前 `engines.dsh` 为 `>=0.3.0-rc.4 <0.4.0-0`。
+v0.23.1 的真实验证：在 Windows DSH Desktop `0.3.0-rc.4` 上，本地 link 插件经 `plugin_manager set_bundle target=dsh-xiaobao enabled=true` 热重载生效，`bao_selfcheck` 报 `v0.23.1 · 通过`、存储 9 个组件健康、企微 `online`。v0.23.1 不沿用 v0.23.0 基于旧版 `dsh` CLI `0.1.1-rc.2` 的干净临时 profile 冒烟结论；该历史结论仅属于 v0.23.0，v0.23.1 当时的 `engines.dsh` 为 `>=0.3.0-rc.4 <0.4.0-0`。
+
+v0.24.0 的验证状态：源码工作区 `node verify.mjs` 7 项通过（单测 232 项全部通过），`node scripts/check-encoding.mjs` 与 `node scripts/release-check.mjs` 静态门禁通过；2026-12-22 真机热重载（`plugin_manager set_plugin enabled=false → true`）后 `bao_selfcheck` 返回 `v0.24.0 · 通过`，storage 9 个组件健康、企微 online；工具守卫/输出哨兵在「小宝」preset 真实会话里的越权与防注入验收仍需新开会话人工确认。
+
+v0.25.0 的验证状态（2026-12-24，Windows DSH Desktop `0.4.0-alpha.1`）：`engines.dsh` 调整为 `>=0.3.0-rc.4 <0.4.0-alpha.2`，解除 `incompatible-version` 拦截；`plugin_manager set_bundle target=dsh-xiaobao enabled=false → true` 热重载成功，`bao_selfcheck` 返回 `v0.25.0 · 通过`（preset「小宝」已注册、storage 9 个组件健康、企微 online）；`node verify.mjs` 7 项通过（232 单测全部通过，engines 检测到 `dsh=0.4.0-alpha.1` 并满足新范围）。对照 0.4.0-alpha.1 源码确认所用的 `agents.create`、`presets.resolve/mount`、`tools.register/guard`、`session/event` 与 `sessions.snapshotEvents` 接口仍在；`bao` preset 内真实会话的工具守卫/输出哨兵验收仍需人工确认。v0.25.0 尚未提交 tag 或打包 GitHub Release 附件。
+
+v0.26.0 的验证状态（2026-12-24，Windows DSH Desktop `0.4.0-alpha.1`）：源码级验证 `node --test test/*.test.mjs` 234 通过 / 0 失败、`node scripts/check-encoding.mjs` 通过、`node verify.mjs` 7 项通过；orchestrator `node --test test/*.test.mjs` 47 通过 / 0 失败。实机热重载：`plugin_manager set_bundle target=dsh-xiaobao enabled=false → true` 应用成功，`bao_selfcheck` 返回 `v0.26.0 · 通过`（preset 已注册、存储 9 个组件健康、企微 online）；`plugin_manager set_bundle target=@local/dsh-taskboard-orchestrator enabled=false → true` 应用成功。尚未用真实人类批准卡走完整闭环（AI 不能代点批准），需人工实测一次「批准 → 自动执行」。
 
 ### 发布流程（维护者）
 
@@ -90,16 +97,17 @@ v0.23.1 的真实验证：在 Windows DSH Desktop `0.3.0-rc.4` 上，本地 link
 
 ## 小宝模式（v0.6）：专用 Agent preset
 
-装好后，新会话选 Agent 时会多一个「小宝」模式（loader row `preset-bao`）。它和标准模式共用同一份看板数据，但工具面是收敛的：
+装好后，新会话选 Agent 时会多一个「小宝」模式（loader row `preset-bao`）。它和标准模式共用同一份看板数据，但工具面是收敛的，并由同 bundle 的 `dsh-xiaobao/guard`（loader row `bao-guard`）在 preset 作用域内强制：
 
 | | 标准模式 | 小宝模式 |
 |---|---|---|
 | 分诊 / 交办 / 子任务监管工具 | `bao_triage` / `bao_intake` / `bao_selfcheck` / `bao_subtask` | 同左（宿主注册，两种模式都在） |
 | 编码工具（bash / pwsh / edit / grep…） | 有 | 无 |
-| 文件 | 读写 | 只读 `read` |
+| 文件 | 读写 | 只读 `read`（写/改/跑命令/结束进程/派生子代理会在工具守卫处被拒绝） |
+| 特殊 token 输出 | 无守卫 | 跨 chunk 哨兵：一旦模型输出混入工具调用特殊 token（如 `<｜DSML｜`、`<|im_end|>`），立即中止本轮 |
 | 角色 | 编码 agent | 注意力助理：先给结论，再给证据；要落地实现就按卡起标准模式子任务并监管 |
 
-用法：开会话时选「小宝」，它就只做分诊、交办、深化、汇报和监管；自己仍然不改代码，要落地实现时用 `bao_subtask` 按卡启动「标准模式（可写）」子任务并监管，或者切回标准模式把卡号丢进去。
+用法：开会话时选「小宝」，它就只做分诊、交办、汇报和监管；自己仍然不改代码，要落地实现时用 `bao_subtask` 按卡启动「标准模式（可写）」子任务并监管，或者切回标准模式把卡号丢进去。
 
 > preset 由本 bundle 的 `cordis.patch.yml` 第二个 `- insert:` 块声明。改完执行 `plugin_manager set_plugin target=include:preset-bao enabled=false` 再 `enabled=true` 生效。
 
@@ -123,20 +131,20 @@ v0.23.1 的真实验证：在 Windows DSH Desktop `0.3.0-rc.4` 上，本地 link
 | `wecomBotSecret` | `空` | 企微智能机器人「长连接」Secret（与 URL 回调的 Token/AESKey 不是同一套） |
 | `wecomAllowUsers` | `空` | 允许下指令的企微 userid，逗号分隔；空=不限制 |
 | `wecomUrl` | `空` | 覆盖长连接地址，默认官方地址，一般不用填 |
-| `subtaskAutoReview` | `true` | 子任务完成后是否自动起独立审核会话 |
+| `subtaskAutoReview` | `false` | 子任务完成后是否自动起独立审核会话；默认停在 `awaiting_review`，由用户 `action=review` 发起 |
 | `reviewPreset` | `bao` | 独立审核会话使用的 agent preset |
 | `subtaskReviewTimeoutMinutes` | `15` | 独立审核会话的超时分钟数 |
-| `subtaskTimeoutAutoContinue` | `true` | 子任务超时后是否自动从断点续跑（新起一次运行，带入上次结果/证据与卡片简报） |
+| `subtaskTimeoutAutoContinue` | `false` | 子任务超时后是否自动从断点续跑（新起一次运行，带入上次结果/证据与卡片简报）；默认等人工处理 |
 | `subtaskTimeoutMaxContinuations` | `1` | 连续超时自动续跑次数上限；用完后再超时保持 `timed_out` 等人工处理 |
 | `subtaskTimeoutContinueDelayMs` | `1500` | 超时到自动续跑启动前的等待毫秒数（上限 10 分钟）；等待期间 `pause` 或手动 `rerun` 会取消等待中的自动续跑；等待到期时间随运行记录落盘，插件重载后按原到期时间恢复 |
 | `subtaskProgressMs` | `20000` | 子任务执行中「实时进度」评论的最小间隔（毫秒）；`0`=不按时间节流（仍按进度签名去重）。也可用环境变量 `DSH_BAO_SUBTASK_PROGRESS_MS` 覆盖 |
-| `deepenMode` | `auto` | `auto`=建卡后让模型深化六段稿（失败回落规则稿）；`rules`=只用本地规则，不调模型 |
+| `deepenMode` | `rules` | 默认只建卡、不深化；显式设 `auto`=建卡后让模型深化六段稿（失败回落规则稿），`rules`/`off`=只建卡不深化 |
 | `deepenProvider` | `空` | 深化用模型提供方；空则跟随宿主默认模型 |
 | `deepenModel` | `空` | 深化用模型；空则跟随宿主默认模型 |
 | `deepenTimeoutSeconds` | `45` | 模型深化超时（秒），超时回落规则稿 |
-| `timelineReportsEnabled` | `true` | 兼容旧开关；显式 `false` 时首次加载实时跟进为关，用户可手动再开 |
-| `timelineReportAuto` | `true` | 兼容旧开关；显式 `false` 时首次加载实时跟进为关 |
-| `timelineRealtimeEnabled` | `true` | 初始实时跟进开关（重启后以持久化的用户开关值为准） |
+| `timelineReportsEnabled` | `false` | 兼容旧开关；默认不自动生成/不实时跟进，用户可手动开启 |
+| `timelineReportAuto` | `false` | 兼容旧开关；默认不自动生成 |
+| `timelineRealtimeEnabled` | `false` | 初始实时跟进开关（默认关；重启后以持久化的用户开关值为准） |
 | `timelineRealtimeMode` | `rules` | 实时跟进默认 `rules`=只出规则稿，不调用模型；`auto` 才让模型补摘要，失败回落规则稿 |
 | `timelineRealtimeDebounceMs` | `800` | 实时跟进去抖窗口（毫秒，范围 20–10000），合并同一窗口的连续进展 |
 | `timelineReportMode` | `auto` | 手动/工具生成的模式：`auto`=模型可用时补摘要，失败回落规则稿；`rules`=只用规则稿 |
@@ -146,7 +154,7 @@ v0.23.1 的真实验证：在 Windows DSH Desktop `0.3.0-rc.4` 上，本地 link
 | `timelineMaxReports` | `100` | 最多保留的报告份数（范围 1–500） |
 | `knowledgeAutoCapture` | `true` | 时间线报告生成后是否自动沉淀该会话最新进展到知识库 |
 | `knowledgeMaxNotes` | `500` | 知识库最多保留的条目数（含归档，范围 50–2000），超限先淘汰最旧自动进展 |
-| `failureRecoveryEnabled` | `true` | 回合因可恢复临时错误失败后，是否自动在原会话续跑 |
+| `failureRecoveryEnabled` | `false` | 回合因可恢复临时错误失败后，是否自动在原会话续跑；默认不自动重试 |
 | `failureRecoveryMaxAttempts` | `3` | 同一会话连续自动续跑的次数上限（范围 1–10）；人工发消息后计数重置 |
 | `failureRecoveryDelaySeconds` | `15` | 首次续跑前的退避秒数（范围 1–600），之后每次翻倍 |
 | `failureRecoveryMaxDelaySeconds` | `120` | 退避上限秒数（范围 5–3600） |
@@ -165,14 +173,14 @@ v0.23.1 的真实验证：在 Windows DSH Desktop `0.3.0-rc.4` 上，本地 link
 
 ## 给 agent 的工具
 
-- **`bao_triage`**：返回全局（或单项目）分诊：`counts / focus / todos / attention / byProject / risks / snoozed`。用户问「先做哪个 / 有什么等我 / 有没有卡住」时用。等待项超过 `waitingStaleHours` 标为陈旧等待并降权；`action=snooze`（`task` 传卡号，`hours` 默认 24、范围 1–720，可带 `reason`）把某张等待卡静音若干小时，只影响分诊与提醒、不改卡片状态，到期自动恢复；`action=unsnooze` 手动恢复。
-- **`bao_intake`**：把一句话交办变成任务卡。参数 `request`（必填，用户原话）、`project`、`title`、`acceptance`；同项目同名未完成卡不会重复创建。
+- **`bao_triage`**：返回全局（或单项目）分诊：`counts / focus / todos / attention / blocked / byProject / risks / snoozed`。用户问「先做哪个 / 有什么等我 / 有没有卡住」时用。`in_review` 卡进入待验收并计入待拍板；超过 `waitingStaleHours` 的等待项标为陈旧等待并降权（仍是等待项，不消失）；`blocked` 单列且不占焦点；`backlog` 与 `todo` 进该做清单（`backlog` 标「待排期」）。`action=snooze`（`task` 传卡号，`hours` 默认 24、范围 1–720，可带 `reason`）把某张等待卡静音若干小时，只影响分诊与提醒、不改卡片状态，到期自动恢复；`action=unsnooze` 手动恢复。
+- **`bao_intake`**：把一句话交办变成任务卡。参数 `request`（必填，用户原话）、`project`、`title`、`acceptance`；同项目同名未完成卡不会重复创建。默认只建卡（`brief` 为 `null`、不调模型、不写评论）；只有 `deepenMode=auto` 时才同步深化六段稿写回评论。
 - **`bao_selfcheck`**：自审查。返回 `ok / version / checks[] / counts`，其中 `im` 为 warn 不算失败。
-- **`bao_subtask`**：按卡启动并监管「标准模式（可写）」子任务。`action` 可选 `start / status / output / correct / pause / delete / rerun / review / accept`；参数 `task`（卡号）、`runId`、`cwd`、`timeoutMinutes`（默认 20 分钟、硬上限 2 小时）、`timeoutSeconds`、`mode=standard`、`prompt`、`text`、`note`、`reason`、`autoReview`、`tail`、`authorizedByUser`、`authorization`。`delete` 仅删非执行中的运行记录，不改任务卡/评论/文件。执行提示要求分阶段推进、每个阶段收口写「阶段小结」，并鼓励把可并行的独立部分用同一条助手消息里的多个 `subagent` 调用拆给真子智能体；子智能体仍活跃时父回合 yield 不算完成，要等全部结算且父回合汇总出新结果后才进入审核。单次超时默认 20 分钟、硬上限 2 小时；超时默认自动从断点续跑（次数可配置，自动续跑最多 2 次），等待期间 `pause` 或手动 `rerun` 会取消等待中的自动续跑；等待中的续跑到期时间落盘，插件重载后按原到期时间恢复，已到期的会立即排队续跑。详见上方 v0.8 / v0.10.1 / v0.15.1 / v0.20.0 / v0.20.1 / v0.21.0 说明。
-- **`bao_report`**：会话时间线报告。实时跟进默认开会自动生成；`action=generate`（默认，可选 `sessionId`、`force`）立即生成或返回最近报告；`action=list` 看最近报告与有新进展的会话（可选 `limit`）；`action=latest` 看最近一份（可按 `sessionId` 过滤）。模型失败不报错，回落规则摘要在文本中注明原因。
+- **`bao_subtask`**：按卡启动并监管「标准模式（可写）」子任务。`action` 可选 `start / status / output / correct / pause / delete / rerun / review / accept`；参数 `task`（卡号）、`runId`、`cwd`、`timeoutMinutes`（默认 20 分钟、硬上限 2 小时）、`timeoutSeconds`、`mode=standard`、`prompt`、`text`、`note`、`reason`、`autoReview`、`tail`、`authorizedByUser`、`authorization`。`delete` 仅删非执行中的运行记录，不改任务卡/评论/文件。执行提示要求分阶段推进、每个阶段收口写「阶段小结」，并鼓励把可并行的独立部分用同一条助手消息里的多个 `subagent` 调用拆给真子智能体；子智能体仍活跃时父回合 yield 不算完成，要等全部结算且父回合汇总出新结果后才进入审核。单次超时默认 20 分钟、硬上限 2 小时；默认 **不自动起审核、不自动续跑**（`autoReview`/`subtaskAutoReview`、`subtaskTimeoutAutoContinue` 显式打开），执行完停在 `awaiting_review` 等用户 `action=review`；打开超时续跑时次数可配置（自动续跑最多 2 次），等待期间 `pause` 或手动 `rerun` 会取消等待中的自动续跑，等待中的续跑到期时间落盘，插件重载后按原到期时间恢复，已到期的会立即排队续跑。详见上方 v0.8 / v0.10.1 / v0.15.1 / v0.20.0 / v0.20.1 / v0.21.0 说明。
+- **`bao_report`**：会话时间线报告。默认不自动生成、不实时跟进；`action=generate`（默认，可选 `sessionId`、`force`）立即生成或返回最近报告；`action=list` 看最近报告与有新进展的会话（可选 `limit`）；`action=latest` 看最近一份（可按 `sessionId` 过滤）。模型失败不报错，回落规则摘要在文本中注明原因。
 - **`bao_knowledge`**：本地跨会话知识库。`action=remember` 写入/更新（`kind、project、title、content、tags、supersedes`）；`action=recall` 关键词召回（`query、project、kind、limit`，默认 8 条、最多 50 条）；`action=archive` 按 `id` 归档并给可选 `reason`；`action=consolidate`（可选 `compact`，默认 true）合并当前报告库与同目录历史备份，逐份报告抽取有效结论独立回填（超大报告按块续存、幂等去重、不覆盖滚动进展或显式记忆、旧合并稿归档不删），随后清理前先备份再清无结论旧报告。每个会话的时间线进展自动沉淀，无需手动重复记。
 
-系统提示段（order 207）约定：交办先确认项目与验收再建卡；汇报用「卡号 + 一句话标题 + 卡了多久」；一次只抛一个待决定问题；被问「小宝还准不准」时先跑 `bao_selfcheck`；被问以前定过什么先 `bao_knowledge action=recall` 再回答。
+系统提示段（order 207，所有模式共享）约定：交办先确认项目与验收再建卡、默认只建卡；汇报用「卡号 + 一句话标题 + 卡了多久」；一次只抛一个待决定问题；被问「小宝还准不准」时先跑 `bao_selfcheck`；被问以前定过什么先 `bao_knowledge action=recall` 再回答。只读硬边界只在「小宝」模式生效（由 `bao-guard` 强制），标准模式仍可直接改代码。
 
 ## HTTP 接口（仅 loopback）
 
@@ -217,7 +225,7 @@ v0.23.1 的真实验证：在 Windows DSH Desktop `0.3.0-rc.4` 上，本地 link
 ## 边界（诚实版）
 
 - 不做第二套任务库或翻译器；看板仍是任务状态的事实源。小宝能按卡启动标准模式子任务（`bao_subtask` / 面板「派小宝干」），但卡片已被外部 worker 占用时拒绝重复派单；交付进入 done 必须经独立审核会话判定 PASS 或用户明确授权验收。
-- **深化**：`deepenMode=rules` 时仍是「本地规则稿」，候选文件靠同义词启发式；`deepenMode=auto`（默认）会由模型读最多 3 个候选文件节选补全六段稿，但上限严格——不是 agent 级仓库调研，真正的仓库调研仍由 C 类 gate 的会话完成。模型不可用/超时/输出不合规时回落规则稿，建卡不受影响。
+- **深化**：默认 `deepenMode=rules` 只建卡、不再自动深化；显式 `deepenMode=auto` 才会由模型读最多 3 个候选文件节选补全六段稿，但上限严格——不是 agent 级仓库调研，真正的仓库调研仍由 C 类 gate 的会话完成。模型不可用/超时/输出不合规时回落规则稿，建卡不受影响。
 - **独立审核不是自动化测试**：审核会话默认用只读 `bao` 预设，没有 shell，只能读工作目录文件、卡片、执行者汇报与会话提取的证据（命令、输出摘要），不能亲自复跑验收命令或确认测试现场。PASS 表示可读证据与产物足以支持验收；证据不足时审核提示要求给 `REVIEW: CHANGES`。若需要「亲自跑命令」的验收，目前仍需人来做或等后续专用只读执行预设。
 - **范围护栏是静态核对，不是沙箱**：v0.19 只在独立审核 PASS 后，按已批准简报的 `writeScopes` 核对执行者发起过的写入/修改/删除目标（结构化工具参数 + 尽量解析常见 shell 写命令/重定向/patch 文本）。越出工作区、越出 writeScopes，或解析不到动态路径（变量拼接）都会阻止自动进 `done`；没有已批准简报、writeScopes 缺失/为空/越出工作区也会标 `scope_unverified`。只按已记录的调用证据核对，不检查未经过工具的外部改动，也覆盖不了一切 shell 语法；解析不到时宁可标未核实，不假装通过。读操作不是写入目标；系统临时目录中的临时文件可豁免（工作区本身位于临时目录时不会整体豁免）。范围核对不替代只读审核，两者都通过才自动完成。
 - **时间线报告只覆盖本进程加载后见到的会话事件**：本进程 `session/event` 缓冲上限 30 个会话 × 600 条；重启后旧报告仍在，但历史事件需要宿主 `sessions` 服务仍能提供 `snapshotEvents()` 才能重新摘录。**实时跟进默认 `timelineRealtimeMode: rules`，只出规则摘要、不调用模型、不外发文本**；手动/工具 `generate` 默认 `timelineReportMode: auto`，会把有界摘录发给所选模型（可能含助手文本与工作目录路径），不想外发就设 `timelineReportMode: rules` 或指向本地 Ollama。实时跟进只监听本进程已加载会话的事件，不轮询、不重放历史；关闭面板或应用期间不会追补，重新加载后该会话要等下一回合的最终答复/异常结束（或手动总结 / 关闭再打开实时开关按游标补排）才会更新。报告是辅助回忆，不等于完整审计日志。
@@ -229,7 +237,8 @@ v0.23.1 的真实验证：在 Windows DSH Desktop `0.3.0-rc.4` 上，本地 link
 - 企微同一机器人只允许一条长连接，新连接会踢掉旧的；切到长连接后，原来的 URL 回调 Token/AESKey 作废。
 - 企微指令 `开始` 只是把卡推进 `in_progress`，真正执行依赖看板 orchestrator（`dispatchEnabled=true`）；小宝自己的执行走 `bao_subtask`。
 - **失败自动续跑不是万能重试**：只对可识别的临时错误（网关流错误/退化、限流、超时、连接中断等）自动续跑；用户中止、上下文超限、鉴权/参数错误、`max-tokens` 等不会续跑。连续失败达到上限、命中繁忙会话、插件重启后都不会自动重发或跨重启续跑，只保留记录等人工处理。
-- **子任务超时自动续跑是另一套机制**：只在运行因超过 `timeoutMinutes` 被暂停后生效，默认自动新起一次运行并从断点继续（带入上次结果、证据、纠正与已批准简报），不是对失败回合的重试；次数上限用完后保持 `timed_out` 等人工处理；等待续跑的到期时间落盘，插件重载后会按原到期时间恢复等待，已到期的立即排队续跑，不会因重载被标成取消。执行提示里的「分阶段推进/阶段小结」是行为约定，不是范围护栏或验收替代，最终仍须独立审核与范围核对。
+- **子任务超时自动续跑是另一套机制**：只在运行因超过 `timeoutMinutes` 被暂停后生效；默认关闭（`subtaskTimeoutAutoContinue=false`），显式开启后才自动新起一次运行并从断点继续（带入上次结果、证据、纠正与已批准简报），不是对失败回合的重试；次数上限用完后保持 `timed_out` 等人工处理；等待续跑的到期时间落盘，插件重载后会按原到期时间恢复等待，已到期的立即排队续跑，不会因重载被标成取消。执行提示里的「分阶段推进/阶段小结」是行为约定，不是范围护栏或验收替代，最终仍须独立审核与范围核对。
+- **工具守卫与输出哨兵只在「小宝」preset 内生效**：`dsh-xiaobao/guard` 由 preset 插件列表加载，按 preset 作用域拒绝写文件/跑命令/结束进程/派生子代理；工具参数与输出文本里出现工具调用特殊 token 会中止本轮。它是边界加固不是万能沙箱：宿主仍需保持 `bao` preset 的只读工具配置，别把写工具重新加回该 preset。
 
 ## 出厂检验（每次改完必须跑）
 
@@ -267,6 +276,27 @@ node --test test/board.test.mjs test/triage.test.mjs
 - 规则：**不要用 PowerShell 读写含中文的源码**，统一用编辑器 / write 工具，或 python `encoding="utf-8"`。
 
 ## 版本记录（最新在前）
+
+### v0.26.0 增量（2026-12-24）：共享 C 类批准，批准即自动放行
+
+- **批准不再弹第二次确认**：新增 `lib/subtask-brief.mjs` 的 `parseBoardApprovalBody` / `findBoardBriefApproval`，只认位于最新简报评论之后、由需求翻译层 `dsh-intake`（`authorName` 为 `需求翻译官` 或 `dsh-intake`）写入的合法 `<!-- dsh-approval:v1 -->` 记录；同时要求卡片当前带 `intake:approved` 标签。`bao_subtask start/rerun` 及独立审核遇到这种人类已批准的卡片直接沿用，不再重复弹宿主确认卡；无作者、作者是「小宝」、旧简报的批准、畸形记录一律不算，仍走原审批账本或确认卡。
+- **C 类批准即放行调度**：配套 `dsh-taskboard-orchestrator` 的 `commitBrief` 在人类批准 C 类简报时同时写入 `intake:approved` 与 `dispatch:ready` 并移到 `todo`，下一轮 dispatcher 自动起唯一 worker；打回、挂起、旧版 `decision` 路径、非人类流程都不写 `dispatch:ready`，`dispatchEnabled` 总阀保留。A/B 类仍需显式 `dispatch:ready`。
+- **看板侧测试与文档**：`dsh-taskboard-orchestrator` 回归 47/47；`MECHANISM.md` 与 `README.md` 流程图、标签表和「谁执行」说明同步；版本升到 `0.1.2`。
+
+### v0.25.0 增量（2026-12-24）：适配 DSH Desktop 0.4.0-alpha.1
+
+- **引擎范围**：`engines.dsh` 从 `>=0.3.0-rc.4 <0.4.0-0` 放宽到 `>=0.3.0-rc.4 <0.4.0-alpha.2`（DSH 以 `includePrerelease: true` 比较，`<0.4.0-0` 会把 `0.4.0-alpha.1` 也排除）；只声明本次实测的 `0.4.0-alpha.1`，`0.4.0-alpha.2` 及更高版本仍由上限拦截。版本号同步升到 `0.25.0`（`package.json`、`lib/index.mjs`、健康接口测试）。
+- **真实版本检测**：`verify.mjs` 直接读取 `DSH_INSTALL_DIR/package.json` 在 `app.asar` 内会失败；新增回退：当 `DSH_NODE_EXECUTABLE` 存在时以 `ELECTRON_RUN_AS_NODE=1` 读取包内 `package.json`，避免被陈旧的 `runtime.json` 误判。
+- **真机验证**：2026-12-24 Windows DSH Desktop `0.4.0-alpha.1` 热重载成功，`bao_selfcheck` 返回 `v0.25.0 · 通过`（preset「小宝」已注册、storage 9 个组件健康、企微 online）；`node verify.mjs` 7 项通过（232 单测全部通过）。
+
+### v0.24.0 增量（2026-12-22）：轻量注意力助理 + 小宝模式硬边界 + 默认收敛
+
+- **分诊补齐**：`in_review` 卡进入「待验收」并计入等你拍板；`backlog` 与 `todo` 一起进该做清单（`backlog` 标「待排期」）；`blocked` 单列、不占焦点，陈旧 blocked 只留在卡住/风险；`bao_triage` 新增 `blocked` 字段，`counts` 增加 `review / backlog / todo`。`lib/triage.mjs` 与 `lib/index.mjs` 的 HTTP/工具输出同步，`test/triage.test.mjs` 新增 3 项测试。
+- **一句话交办默认只建卡**：`bao_intake` 在未显式配置 `deepenMode=auto` 时只建卡，不扫工作区、不调模型、不写评论（`brief` 为 `null`）；`deepenMode=rules` 同样不深化。显式 `deepenMode=auto` 时保持原有模型深化 + 失败回落规则稿行为。`test/deepen-ai.test.mjs` 增加默认只建卡与 rules 模式断言。
+- **小宝模式硬边界**：新增 `lib/bao-guard.mjs`（bundle 导出 `./guard`，preset 插件行 `bao-guard`）。在 `bao` preset 作用域内：工具守卫只放行白名单工具（`bao_triage / bao_intake / bao_selfcheck / bao_subtask / bao_digest / bao_report / bao_knowledge / read / grep / glob / ask_user_question` 等，拒绝 write/edit/bash/pwsh/job_kill/subagent/workflow 等），工具参数夹带特殊 token 也拒绝；输出哨兵跨 chunk 检查助手文本、推理、工具参数与 block-end，窗口 64 字符，命中 `<｜DSML｜`、`<｜tool▁calls▁begin｜>`、`<|im_end|>`、`<|endoftext|>` 等立即 `cancel({kind:'hook'})` 中止本轮；回合/会话边界清空窗口避免跨轮误拼。新增 `test/bao-guard.test.mjs` 6 项。
+- **重流程默认收敛**：未显式配置时 `subtaskAutoReview=false`（执行完停在 `awaiting_review` 等用户 `review`）、`subtaskTimeoutAutoContinue=false`（超时不自动续跑）、`timelineReportsEnabled=false / timelineReportAuto=false / timelineRealtimeEnabled=false`（不自动生成/实时跟进时间线报告）、`failureRecoveryEnabled=false`（失败回合不自动重试）。均可通过配置显式打开；`bao_subtask` 的 `autoReview` 描述同步更新。`test/subtask.test.mjs` 新增默认不自动起审核测试，旧重流程用例显式打开开关。
+- **preset 文案与提示词**：`preset-bao` 的 persona 与全局系统提示段重写为注意力助理守则（只读边界、防注入、特殊 token 会中止本轮、一次会话一个交付物、默认只建卡/不自动审核不续跑），全局段注明只读硬边界只在「小宝」模式生效；`cordis.patch.yml` 根配置移除 `deepenMode: auto`。
+- **验证**：`node verify.mjs` 7 项通过（232 项单测全部通过）；`node scripts/release-check.mjs` 静态门禁通过（未提交/未打 tag 提醒见发布流程）。
 
 ### v0.23.1 增量（2026-12-22）：适配 DSH Desktop 0.3.0-rc.4，解除本地 link 插件被拦截
 
